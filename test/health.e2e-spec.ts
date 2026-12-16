@@ -1,6 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { getDataSourceToken } from '@nestjs/typeorm';
+import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -9,6 +9,7 @@ import {
   type HealthCheckPort,
 } from '../src/domain/ports/health-check.port';
 import { setupApp } from '../src/infrastructure/http/setup-app';
+import { ProductOrmEntity } from '../src/infrastructure/persistence/product.orm-entity';
 
 describe('Health (e2e)', () => {
   let app: INestApplication<App>;
@@ -22,6 +23,8 @@ describe('Health (e2e)', () => {
     })
       .overrideProvider(getDataSourceToken())
       .useValue({ isInitialized: false })
+      .overrideProvider(getRepositoryToken(ProductOrmEntity))
+      .useValue({})
       .overrideProvider(HEALTH_CHECK_PORT)
       .useValue(healthCheck)
       .compile();
