@@ -1,0 +1,10 @@
+process.env.NODE_ENV = 'test';
+process.env.PORT = '3000';
+process.env.DB_HOST = 'localhost';
+process.env.DB_PORT = '5432';
+process.env.DB_USER = 'store';
+process.env.DB_PASSWORD = 'store';
+process.env.DB_NAME = 'store';
+process.env.CORS_ORIGINS = 'http://localhost:5173';
+process.env.THROTTLE_TTL_MS = '60000';
+process.env.THROTTLE_LIMIT = '5';
