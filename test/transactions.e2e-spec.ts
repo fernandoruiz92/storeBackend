@@ -5,7 +5,7 @@ import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
-import { ServiceUnavailableError } from '../src/domain/errors';
+import { ServiceUnavailableError, ValidationError } from '../src/domain/errors';
 import type { Product } from '../src/domain/models/product';
 import type { Transaction } from '../src/domain/models/transaction';
 import {
@@ -42,6 +42,7 @@ const product: Product = {
 };
 
 const validBody = () => ({
+  id: TX_ID,
   productId: PRODUCT_ID,
   quantity: 1,
   amounts: {
@@ -86,7 +87,7 @@ describe('Transactions (e2e)', () => {
   const pendingFrom = (
     input: Parameters<TransactionRepositoryPort['createPending']>[0],
   ): Transaction => ({
-    id: TX_ID,
+    id: input.id,
     reference: input.reference,
     customerId: 'c1',
     productId: input.productId,
@@ -115,8 +116,9 @@ describe('Transactions (e2e)', () => {
       'findById',
     ]);
     transactions.createPending.mockImplementation((input) => {
-      stored = pendingFrom(input);
-      return Promise.resolve(stored);
+      const created = !stored;
+      stored ??= pendingFrom(input);
+      return Promise.resolve({ transaction: stored, created });
     });
     transactions.attachGatewayTransaction.mockImplementation(
       (_id, gatewayTransactionId) => {
@@ -147,6 +149,7 @@ describe('Transactions (e2e)', () => {
       'tokenizeCard',
       'createTransaction',
       'getTransaction',
+      'findTransactionByReference',
     ]);
     gateway.tokenizeCard.mockResolvedValue(Result.ok('tok_test'));
     gateway.createTransaction.mockResolvedValue(
@@ -302,16 +305,91 @@ describe('Transactions (e2e)', () => {
     expect(transactions.finalize).not.toHaveBeenCalled();
   });
 
-  it('POST responds 201 with ERROR and a cancelled delivery when Wompi fails', async () => {
+  it('repeating an approved POST responds 201 without charging or checking the stock again', async () => {
     gateway.createTransaction.mockResolvedValue(
-      Result.fail(new ServiceUnavailableError('down', 'GATEWAY_UNAVAILABLE')),
+      Result.ok({
+        gatewayTransactionId: 'wompi-1',
+        status: 'APPROVED',
+        statusMessage: null,
+      }),
+    );
+    await post(validBody()).expect(201);
+    products.findById.mockResolvedValue({ ...product, stock: 0 });
+
+    const response = await post(validBody()).expect(201);
+
+    expect(response.body).toMatchObject({ id: TX_ID, status: 'APPROVED' });
+    expect(gateway.createTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('two simultaneous POST with the same id charge once', async () => {
+    const responses = await Promise.all([post(validBody()), post(validBody())]);
+
+    expect(responses.map(({ status }) => status)).toEqual([201, 201]);
+    expect(gateway.createTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('POST responds 409 TRANSACTION_ID_CONFLICT for a known id with another product', async () => {
+    await post(validBody()).expect(201);
+
+    const response = await post({
+      ...validBody(),
+      productId: '6f1c2a4e-3b7d-4c1a-9f2e-8d5b6a7c9e02',
+    }).expect(409);
+
+    expect(response.body).toMatchObject({ code: 'TRANSACTION_ID_CONFLICT' });
+  });
+
+  it('POST responds 201 PENDING when the charge times out and GET reconciles it by reference', async () => {
+    gateway.createTransaction.mockResolvedValue(
+      Result.fail(
+        new ServiceUnavailableError('timeout', 'GATEWAY_OUTCOME_UNKNOWN'),
+      ),
+    );
+    const created = await post(validBody()).expect(201);
+    expect(created.body).toMatchObject({ status: 'PENDING' });
+
+    gateway.findTransactionByReference.mockResolvedValue(
+      Result.ok({
+        gatewayTransactionId: 'wompi-1',
+        status: 'APPROVED',
+        statusMessage: null,
+      }),
+    );
+    for (let i = 0; i < 2; i += 1) {
+      const response = await request(app.getHttpServer())
+        .get(`/api/v1/transactions/${TX_ID}`)
+        .expect(200);
+      expect(response.body).toMatchObject({
+        status: 'APPROVED',
+        delivery: { status: 'ASSIGNED' },
+      });
+    }
+    expect(transactions.finalize).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['id', { id: undefined }],
+    [
+      'legalIdType',
+      { customer: { ...validBody().customer, legalIdType: undefined } },
+    ],
+    ['legalId', { customer: { ...validBody().customer, legalId: undefined } }],
+  ])('POST responds 400 without %s', async (_label, patch) => {
+    await post({ ...validBody(), ...patch }).expect(400);
+    expect(transactions.createPending).not.toHaveBeenCalled();
+  });
+
+  it('POST responds 201 with ERROR and a cancelled delivery when Wompi rejects the charge', async () => {
+    gateway.createTransaction.mockResolvedValue(
+      Result.fail(new ValidationError('rejected', 'GATEWAY_REJECTED')),
     );
 
     const response = await post(validBody()).expect(201);
 
     expect(response.body).toMatchObject({
       status: 'ERROR',
-      statusMessage: 'GATEWAY_UNAVAILABLE',
+      statusMessage: 'GATEWAY_REJECTED',
       delivery: { status: 'CANCELLED' },
     });
   });
@@ -323,6 +401,13 @@ describe('Transactions (e2e)', () => {
         body.amounts.totalAmount = 100000;
       },
       'AMOUNT_MISMATCH',
+    ],
+    [
+      'a legal id that does not match its type',
+      (body: ReturnType<typeof validBody>) => {
+        body.customer.legalId = '123';
+      },
+      'INVALID_LEGAL_ID',
     ],
     [
       'a card that fails Luhn',

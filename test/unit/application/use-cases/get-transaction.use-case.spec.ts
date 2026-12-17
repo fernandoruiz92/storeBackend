@@ -6,6 +6,7 @@ import type { PaymentGatewayPort } from '@domain/ports/payment-gateway.port';
 import type { TransactionRepositoryPort } from '@domain/ports/transaction-repository.port';
 import { Result } from '@domain/result';
 
+const NOW = new Date('2026-12-16T15:00:00.000Z');
 const TX_ID = '0b7e0000-0000-4000-8000-000000000001';
 
 const transaction = (overrides: Partial<Transaction> = {}): Transaction => ({
@@ -64,9 +65,10 @@ const setup = (stored: Transaction | null = transaction()) => {
     'tokenizeCard',
     'createTransaction',
     'getTransaction',
+    'findTransactionByReference',
   ]);
   return {
-    useCase: new GetTransactionUseCase(transactions, gateway),
+    useCase: new GetTransactionUseCase(transactions, gateway, () => NOW),
     transactions,
     gateway,
   };
@@ -101,14 +103,141 @@ describe('GetTransactionUseCase', () => {
     expect(transactions.finalize).not.toHaveBeenCalled();
   });
 
-  it('returns a PENDING transaction without gateway id as is', async () => {
-    const stored = transaction({ gatewayTransactionId: null });
-    const { useCase, gateway } = setup(stored);
+  describe('reconciliation of a PENDING transaction without gateway id', () => {
+    const unconfirmed = (ageMs = 0) =>
+      transaction({
+        gatewayTransactionId: null,
+        createdAt: new Date(NOW.getTime() - ageMs),
+      });
 
-    const result = await useCase.execute(TX_ID);
+    it.each(['APPROVED', 'DECLINED', 'VOIDED', 'ERROR'] as const)(
+      'finalizes it when the gateway has it as %s',
+      async (status) => {
+        const { useCase, gateway, transactions } = setup(unconfirmed());
+        gateway.findTransactionByReference.mockResolvedValue(
+          Result.ok({
+            gatewayTransactionId: 'wompi-9',
+            status,
+            statusMessage: null,
+          }),
+        );
 
-    expect(result.isOk() && result.value).toBe(stored);
-    expect(gateway.getTransaction).not.toHaveBeenCalled();
+        const result = await useCase.execute(TX_ID);
+
+        expect(gateway.findTransactionByReference).toHaveBeenCalledWith(
+          'TX-20261216-AB12CD34',
+        );
+        expect(gateway.getTransaction).not.toHaveBeenCalled();
+        expect(transactions.finalize).toHaveBeenCalledTimes(1);
+        expect(transactions.finalize).toHaveBeenCalledWith(TX_ID, {
+          status,
+          statusMessage: null,
+          gatewayTransactionId: 'wompi-9',
+        });
+        expect(result.isOk() && result.value.status).toBe(status);
+      },
+    );
+
+    it('stores the gateway id when the gateway still has it PENDING', async () => {
+      const { useCase, gateway, transactions } = setup(unconfirmed(600_000));
+      gateway.findTransactionByReference.mockResolvedValue(
+        Result.ok({
+          gatewayTransactionId: 'wompi-9',
+          status: 'PENDING',
+          statusMessage: null,
+        }),
+      );
+
+      const result = await useCase.execute(TX_ID);
+
+      expect(transactions.attachGatewayTransaction).toHaveBeenCalledWith(
+        TX_ID,
+        'wompi-9',
+      );
+      expect(transactions.finalize).not.toHaveBeenCalled();
+      expect(result.isOk() && result.value).toMatchObject({
+        status: 'PENDING',
+        gatewayTransactionId: 'wompi-9',
+      });
+    });
+
+    it('fails with DATABASE_UNAVAILABLE when storing the gateway id throws', async () => {
+      const { useCase, gateway, transactions } = setup(unconfirmed());
+      gateway.findTransactionByReference.mockResolvedValue(
+        Result.ok({
+          gatewayTransactionId: 'wompi-9',
+          status: 'PENDING',
+          statusMessage: null,
+        }),
+      );
+      transactions.attachGatewayTransaction.mockRejectedValue(new Error('x'));
+
+      const result = await useCase.execute(TX_ID);
+
+      expect(result.isFail() && result.error.code).toBe('DATABASE_UNAVAILABLE');
+    });
+
+    it('stays PENDING when it is not found 1 ms before 2 minutes', async () => {
+      const stored = unconfirmed(119_999);
+      const { useCase, gateway, transactions } = setup(stored);
+      gateway.findTransactionByReference.mockResolvedValue(Result.ok(null));
+
+      const result = await useCase.execute(TX_ID);
+
+      expect(result.isOk() && result.value).toBe(stored);
+      expect(transactions.finalize).not.toHaveBeenCalled();
+    });
+
+    it('ends as ERROR when it is not found at exactly 2 minutes', async () => {
+      const { useCase, gateway, transactions } = setup(unconfirmed(120_000));
+      gateway.findTransactionByReference.mockResolvedValue(Result.ok(null));
+
+      const result = await useCase.execute(TX_ID);
+
+      expect(transactions.finalize).toHaveBeenCalledWith(TX_ID, {
+        status: 'ERROR',
+        statusMessage: 'GATEWAY_TRANSACTION_NOT_FOUND',
+      });
+      expect(result.isOk() && result.value.status).toBe('ERROR');
+    });
+
+    it('stays PENDING after 2 minutes when the gateway fails', async () => {
+      const stored = unconfirmed(600_000);
+      const { useCase, gateway, transactions } = setup(stored);
+      gateway.findTransactionByReference.mockResolvedValue(
+        Result.fail(new ServiceUnavailableError('down', 'GATEWAY_UNAVAILABLE')),
+      );
+
+      const result = await useCase.execute(TX_ID);
+
+      expect(result.isOk() && result.value).toBe(stored);
+      expect(transactions.finalize).not.toHaveBeenCalled();
+    });
+
+    it('stays PENDING after 2 minutes when the gateway throws', async () => {
+      const stored = unconfirmed(600_000);
+      const { useCase, gateway, transactions } = setup(stored);
+      gateway.findTransactionByReference.mockRejectedValue(new Error('boom'));
+
+      const result = await useCase.execute(TX_ID);
+
+      expect(result.isOk() && result.value).toBe(stored);
+      expect(transactions.finalize).not.toHaveBeenCalled();
+    });
+
+    it('uses the current date by default', async () => {
+      const { gateway, transactions } = setup(
+        transaction({ gatewayTransactionId: null, createdAt: new Date() }),
+      );
+      gateway.findTransactionByReference.mockResolvedValue(Result.ok(null));
+
+      const result = await new GetTransactionUseCase(
+        transactions,
+        gateway,
+      ).execute(TX_ID);
+
+      expect(result.isOk() && result.value.status).toBe('PENDING');
+    });
   });
 
   it.each(['APPROVED', 'DECLINED', 'VOIDED', 'ERROR'] as const)(

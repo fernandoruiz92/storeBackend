@@ -43,6 +43,13 @@ export const MAX_QUANTITY = 10;
 export const OUT_OF_STOCK_MESSAGE = 'OUT_OF_STOCK_REFUND_REQUIRED';
 export const CARD_TOKENIZATION_FAILED = 'CARD_TOKENIZATION_FAILED';
 export const GATEWAY_UNAVAILABLE = 'GATEWAY_UNAVAILABLE';
+/** The gateway refused the charge: nothing was charged. */
+export const GATEWAY_REJECTED = 'GATEWAY_REJECTED';
+/** The charge request was sent but its outcome is unknown: it may have been charged. */
+export const GATEWAY_OUTCOME_UNKNOWN = 'GATEWAY_OUTCOME_UNKNOWN';
+export const GATEWAY_TRANSACTION_NOT_FOUND = 'GATEWAY_TRANSACTION_NOT_FOUND';
+/** Time to wait before a charge missing in the gateway is considered never made. */
+export const RECONCILIATION_GRACE_MS = 120_000;
 
 export const isFinalStatus = (
   status: TransactionStatus,

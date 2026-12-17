@@ -197,8 +197,8 @@ describe('WompiPaymentGatewayAdapter', () => {
       expect(result.isFail() && result.error.code).toBe('GATEWAY_UNAVAILABLE');
     });
 
-    it.each([422, 500])(
-      'fails with GATEWAY_UNAVAILABLE when /transactions responds %i',
+    it.each([400, 401, 404, 409, 422, 429])(
+      'fails with GATEWAY_REJECTED when /transactions responds %i',
       async (status) => {
         fetchMock
           .mockResolvedValueOnce(merchantResponse())
@@ -206,8 +206,35 @@ describe('WompiPaymentGatewayAdapter', () => {
 
         const result = await adapter.createTransaction(createInput);
 
-        expect(result.isFail() && result.error).toBeInstanceOf(
-          ServiceUnavailableError,
+        expect(result.isFail() && result.error.code).toBe('GATEWAY_REJECTED');
+      },
+    );
+
+    it.each([
+      ['408', () => Promise.resolve(jsonResponse(408, {}))],
+      ['500', () => Promise.resolve(jsonResponse(500, {}))],
+      ['503', () => Promise.resolve(jsonResponse(503, {}))],
+      ['network error', () => Promise.reject(new TypeError('fetch failed'))],
+      [
+        'timeout',
+        () => Promise.reject(new DOMException('timed out', 'TimeoutError')),
+      ],
+      [
+        'invalid JSON',
+        () => Promise.resolve(new Response('<html>', { status: 201 })),
+      ],
+      ['no id', () => Promise.resolve(jsonResponse(201, { data: {} }))],
+    ])(
+      'fails with GATEWAY_OUTCOME_UNKNOWN when /transactions ends in: %s',
+      async (_label, answer) => {
+        fetchMock
+          .mockResolvedValueOnce(merchantResponse())
+          .mockImplementationOnce(answer);
+
+        const result = await adapter.createTransaction(createInput);
+
+        expect(result.isFail() && result.error.code).toBe(
+          'GATEWAY_OUTCOME_UNKNOWN',
         );
       },
     );
@@ -244,6 +271,70 @@ describe('WompiPaymentGatewayAdapter', () => {
 
       expect(result.isFail() && result.error.code).toBe('GATEWAY_UNAVAILABLE');
     });
+  });
+});
+
+describe('WompiPaymentGatewayAdapter.findTransactionByReference', () => {
+  const REFERENCE = 'TX-20261216-AB12CD34';
+  const adapter = new WompiPaymentGatewayAdapter({
+    getOrThrow: () => config,
+  } as unknown as ConfigService);
+  let fetchMock: jest.SpyInstance;
+
+  beforeEach(() => {
+    fetchMock = jest.spyOn(global, 'fetch');
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('searches with the private key and returns the exact match', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, {
+        data: [
+          { id: 'other', reference: 'TX-OTHER', status: 'DECLINED' },
+          { id: 'wompi-1', reference: REFERENCE, status: 'APPROVED' },
+        ],
+      }),
+    );
+
+    const result = await adapter.findTransactionByReference(REFERENCE);
+
+    expect(result.isOk() && result.value).toEqual({
+      gatewayTransactionId: 'wompi-1',
+      status: 'APPROVED',
+      statusMessage: null,
+    });
+    const [url, init] = fetchMock.mock.calls[0] as FetchCall;
+    expect(url).toBe(
+      `https://wompi.test/v1/transactions?reference=${REFERENCE}`,
+    );
+    expect((init.headers as Record<string, string>).Authorization).toBe(
+      'Bearer prv_test',
+    );
+  });
+
+  it('returns null for an empty list', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { data: [] }));
+
+    const result = await adapter.findTransactionByReference(REFERENCE);
+
+    expect(result.isOk() && result.value).toBeNull();
+  });
+
+  it.each([
+    ['404', 404, {}],
+    ['401', 401, {}],
+    ['500', 500, {}],
+    ['a list that ignores the filter', 200, { data: [{ id: 'x' }] }],
+    ['an object instead of a list', 200, { data: { id: 'x' } }],
+    ['a match without id', 200, { data: [{ reference: REFERENCE }] }],
+    ['a null body', 200, null],
+  ])('fails, never "not found", on %s', async (_label, status, body) => {
+    fetchMock.mockResolvedValue(jsonResponse(status, body));
+
+    const result = await adapter.findTransactionByReference(REFERENCE);
+
+    expect(result.isFail() && result.error.code).toBe('GATEWAY_UNAVAILABLE');
   });
 });
 

@@ -20,16 +20,9 @@ export interface AppConfig {
   nodeEnv: string;
   port: number;
   database: DatabaseConfig;
-  cors: { origins: string[] };
   throttle: { ttlMs: number; limit: number };
   wompi: WompiConfig;
 }
-
-const parseList = (value: string | undefined): string[] =>
-  (value ?? '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
 
 export const configuration = (
   env: NodeJS.ProcessEnv = process.env,
@@ -45,7 +38,6 @@ export const configuration = (
     ssl: env.DB_SSL === 'true',
     sslRejectUnauthorized: env.DB_SSL_REJECT_UNAUTHORIZED !== 'false',
   },
-  cors: { origins: parseList(env.CORS_ORIGINS) },
   throttle: {
     ttlMs: Number(env.THROTTLE_TTL_MS ?? 60000),
     limit: Number(env.THROTTLE_LIMIT ?? 100),

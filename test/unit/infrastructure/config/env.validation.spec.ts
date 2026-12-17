@@ -18,7 +18,6 @@ const validEnv = {
   DB_USER: 'store',
   DB_PASSWORD: 'store',
   DB_NAME: 'store',
-  CORS_ORIGINS: 'http://localhost:5173',
   THROTTLE_TTL_MS: '60000',
   THROTTLE_LIMIT: '100',
   ...wompiEnv,
@@ -41,7 +40,6 @@ describe('envValidationSchema', () => {
       DB_USER: 'store',
       DB_PASSWORD: 'store',
       DB_NAME: 'store',
-      CORS_ORIGINS: 'http://localhost:5173',
       ...wompiEnv,
     });
 
@@ -63,7 +61,6 @@ describe('envValidationSchema', () => {
     'DB_USER',
     'DB_PASSWORD',
     'DB_NAME',
-    'CORS_ORIGINS',
     'WOMPI_BASE_URL',
     'WOMPI_PUBLIC_KEY',
     'WOMPI_PRIVATE_KEY',
@@ -72,6 +69,12 @@ describe('envValidationSchema', () => {
     const { error } = validate({ ...validEnv, [key]: undefined });
 
     expect(error?.message).toContain(`"${key}" is required`);
+  });
+
+  it('accepts an environment without a CORS origins variable', () => {
+    const { error } = validate(validEnv);
+
+    expect(error).toBeUndefined();
   });
 
   it('reports every missing variable at once', () => {

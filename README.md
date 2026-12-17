@@ -64,7 +64,7 @@ Cobra un producto con tarjeta (VISA o MASTERCARD) a través de Wompi y registra 
 
 #### Flujo de sondeo
 
-1. El frontend envía `POST /api/v1/transactions`. El backend valida la entrada, crea o actualiza el cliente por email y guarda la transacción `PENDING` y su entrega `PENDING`. Después tokeniza la tarjeta en Wompi, obtiene los tokens de aceptación y crea la transacción en Wompi. Responde `201` con la transacción, normalmente en `PENDING`.
+1. El frontend genera el `id` (UUID) de la transacción y envía `POST /api/v1/transactions`. El backend valida la entrada, crea o actualiza el cliente por email y guarda la transacción `PENDING` y su entrega `PENDING`. Después tokeniza la tarjeta en Wompi, obtiene los tokens de aceptación y crea la transacción en Wompi. Responde `201` con la transacción, normalmente en `PENDING`.
 2. El frontend sondea `GET /api/v1/transactions/:id` cada 2–3 s, con un número máximo de intentos. Mientras la transacción siga `PENDING`, cada `GET` consulta Wompi.
 3. Cuando Wompi devuelve un estado final, la transacción se finaliza una sola vez, aunque lleguen `GET` concurrentes (`SELECT ... FOR UPDATE`):
 
@@ -74,10 +74,46 @@ Cobra un producto con tarjeta (VISA o MASTERCARD) a través de Wompi y registra 
 | `APPROVED` sin stock | `APPROVED`, `statusMessage: "OUT_OF_STOCK_REFUND_REQUIRED"` | sin cambios | `CANCELLED` |
 | `DECLINED`, `VOIDED` o `ERROR` | ese estado | sin cambios | `CANCELLED` |
 
-- Si Wompi falla durante el `POST` después de guardar la transacción, se responde `201` con `status: "ERROR"`, `statusMessage` `CARD_TOKENIZATION_FAILED` o `GATEWAY_UNAVAILABLE`, y la entrega `CANCELLED`.
+- Si Wompi falla durante el `POST` después de guardar la transacción, se responde `201` y el estado depende de si pudo haber cobro (ver [Resultado desconocido y conciliación](#resultado-desconocido-y-conciliación)).
 - Si Wompi no responde durante el `GET`, se responde `200` con el estado guardado.
 - El número de tarjeta y el CVC no se guardan ni se escriben en logs: solo `cardBrand` y `cardLastFour`.
 - Los importes los envía el frontend; el backend solo comprueba que `totalAmount = productAmount + baseFee + deliveryFee`.
+
+#### Idempotencia
+
+El `id` lo genera el cliente. Repetir el `POST` nunca cobra dos veces. El `id` se comprueba antes que la tarjeta y el stock:
+
+| Caso | Respuesta |
+| --- | --- |
+| `id` nuevo | crea y cobra, `201` |
+| `id` existente, con el mismo `productId` y `totalAmount` | `201` con la transacción guardada, sin llamar a Wompi |
+| `id` existente, con otro `productId` o `totalAmount` | `409` `TRANSACTION_ID_CONFLICT` |
+
+Dos `POST` simultáneos con el mismo `id` dejan una sola fila (`INSERT ... ON CONFLICT (id) DO NOTHING`), y solo cobra el que la crea.
+
+#### Resultado desconocido y conciliación
+
+| Fallo durante el cobro | ¿Pudo cobrar? | Transacción |
+| --- | --- | --- |
+| Tokenización o tokens de aceptación | no | `ERROR`, `CARD_TOKENIZATION_FAILED` o `GATEWAY_UNAVAILABLE` |
+| Wompi responde 4xx al cobro, salvo 408 | no | `ERROR`, `GATEWAY_REJECTED` |
+| Red, timeout, 408, 5xx, JSON inválido o respuesta sin `id` | no se sabe | `PENDING`, sin `gatewayTransactionId` |
+
+En el último caso, cada `GET` busca la transacción en Wompi por `reference`:
+
+| Búsqueda | Acción |
+| --- | --- |
+| encontrada | guarda el id de Wompi y finaliza si el estado es final |
+| lista vacía, menos de 2 minutos desde `createdAt` | sigue `PENDING` |
+| lista vacía, 2 minutos o más | `ERROR`, `GATEWAY_TRANSACTION_NOT_FOUND` |
+| error o respuesta inesperada | sigue `PENDING` |
+
+**Límite: la búsqueda por referencia está sin verificar con una llave válida.** `GET /transactions?reference={reference}` no aparece en la documentación pública de Wompi.
+El 2026-12-17 se comprobó en sandbox, sin llaves reales:
+
+- Con `reference`, la ruta responde 401 por la llave. Sin `reference`, responde 422 porque exige `from_date`, `until_date`, `page` y `page_size`. Una ruta inexistente responde 404. Todo apunta a que el filtro existe.
+- Falta confirmar la forma de la respuesta. El adaptador espera `{ "data": [{ "id", "reference", "status", "status_message" }] }` y exige que la `reference` coincida.
+- Cualquier otra respuesta deja la transacción en `PENDING`, nunca en `ERROR`. En ese caso hay que revisarla a mano en el panel de Wompi.
 
 #### Crear una transacción
 
@@ -85,6 +121,7 @@ Cobra un producto con tarjeta (VISA o MASTERCARD) a través de Wompi y registra 
 curl -X POST http://localhost:3000/api/v1/transactions \
   -H "Content-Type: application/json" \
   -d '{
+    "id": "3f0c8a52-7d0e-4c55-9b1a-2f6f0a7f1c11",
     "productId": "6f1c2a4e-3b7d-4c1a-9f2e-8d5b6a7c9e01",
     "quantity": 1,
     "amounts": { "productAmount": 89900, "baseFee": 3000, "deliveryFee": 12000, "totalAmount": 104900 },
@@ -117,13 +154,15 @@ curl -X POST http://localhost:3000/api/v1/transactions \
 
 | Campo | Reglas |
 | --- | --- |
+| `id` | UUID generado por el cliente |
 | `productId` | UUID |
 | `quantity` | entero de 1 a 10, ≤ stock actual |
 | `amounts.*` | enteros ≥ 0 en COP; `productAmount` > 0; `totalAmount` = suma de los otros tres |
 | `customer.fullName` | 1–150 caracteres |
 | `customer.email` | email válido, ≤ 150; se guarda en minúsculas |
 | `customer.phoneNumber` / `delivery.phoneNumber` | 7–20 caracteres, dígitos y `+` opcional al inicio |
-| `customer.legalIdType` / `customer.legalId` | opcionales; `CC`, `CE`, `NIT` o `PP` / ≤ 30, obligatorio si viene el tipo |
+| `customer.legalIdType` | obligatorio: `CC`, `CE`, `NIT` o `PP` |
+| `customer.legalId` | obligatorio. `CC` y `CE`: 6–10 dígitos. `NIT`: 9 o 10 dígitos, sin guion. `PP`: 5–20 letras o dígitos |
 | `card.number` | 16 dígitos, Luhn válido, VISA o MASTERCARD |
 | `card.cvc` | 3 dígitos |
 | `card.expMonth` / `card.expYear` | `01`–`12` / 2 dígitos; no vencida a fin de mes |
@@ -137,7 +176,7 @@ Respuesta `201` (el `GET` devuelve el mismo esquema con `200`):
 
 ```json
 {
-  "id": "0b7e3f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+  "id": "3f0c8a52-7d0e-4c55-9b1a-2f6f0a7f1c11",
   "reference": "TX-20261216-AB12CD34",
   "status": "PENDING",
   "statusMessage": null,
@@ -159,7 +198,7 @@ El `id` (UUID) sirve para el sondeo; la `reference` (`TX-YYYYMMDD-XXXXXXXX`) se 
 #### Consultar (y finalizar) una transacción
 
 ```bash
-curl http://localhost:3000/api/v1/transactions/0b7e3f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b
+curl http://localhost:3000/api/v1/transactions/3f0c8a52-7d0e-4c55-9b1a-2f6f0a7f1c11
 ```
 
 #### Errores
@@ -168,6 +207,7 @@ curl http://localhost:3000/api/v1/transactions/0b7e3f2a-1c2d-4e5f-8a9b-0c1d2e3f4
 | --- | --- | --- |
 | Cuerpo inválido o campo no declarado | 400 | `BAD_REQUEST` |
 | `totalAmount` no cuadra | 400 | `AMOUNT_MISMATCH` |
+| `legalId` no corresponde a `legalIdType` | 400 | `INVALID_LEGAL_ID` |
 | Luhn inválido | 400 | `INVALID_CARD_NUMBER` |
 | Franquicia distinta de VISA/MASTERCARD | 400 | `UNSUPPORTED_CARD_BRAND` |
 | Tarjeta vencida | 400 | `CARD_EXPIRED` |
@@ -175,6 +215,7 @@ curl http://localhost:3000/api/v1/transactions/0b7e3f2a-1c2d-4e5f-8a9b-0c1d2e3f4
 | Producto no existe | 404 | `PRODUCT_NOT_FOUND` |
 | Transacción no existe | 404 | `TRANSACTION_NOT_FOUND` |
 | `quantity` mayor que el stock | 409 | `INSUFFICIENT_STOCK` |
+| `id` ya usado con otro producto o total | 409 | `TRANSACTION_ID_CONFLICT` |
 | Base de datos caída | 503 | `DATABASE_UNAVAILABLE` |
 
 Tarjetas de prueba de Wompi sandbox: `4242424242424242` (VISA, aprobada) y `4111111111111111` (VISA, rechazada).
@@ -266,7 +307,7 @@ Todas las respuestas de error tienen el mismo formato:
 ## Seguridad
 
 - `helmet` (cabeceras seguras, sin `X-Powered-By`).
-- CORS restringido a `CORS_ORIGINS`.
+- CORS abierto a cualquier origen (`Access-Control-Allow-Origin: *`), sin credenciales.
 - Rate limit global con `@nestjs/throttler` (`THROTTLE_LIMIT` peticiones cada `THROTTLE_TTL_MS`; si se supera, responde 429).
 - `ValidationPipe` global con `whitelist` y `forbidNonWhitelisted`.
 - Errores 500 sin detalles internos; la configuración se valida al arrancar.
@@ -285,7 +326,6 @@ Todas las respuestas de error tienen el mismo formato:
 | `DB_NAME` | **Sí** | — | Base de datos |
 | `DB_SSL` | No | `false` | Conecta a PostgreSQL por SSL (necesario en la mayoría de Postgres gestionados) |
 | `DB_SSL_REJECT_UNAUTHORIZED` | No | `true` | Verifica el certificado del servidor; `false` para certificados autofirmados |
-| `CORS_ORIGINS` | **Sí** | — | Orígenes permitidos separados por comas |
 | `THROTTLE_TTL_MS` | No | `60000` | Ventana del rate limit en ms |
 | `THROTTLE_LIMIT` | No | `100` | Peticiones permitidas por ventana |
 | `WOMPI_BASE_URL` | **Sí** | — | URL base de la API de Wompi (sandbox: `https://api-sandbox.co.uat.wompi.dev/v1`) |
