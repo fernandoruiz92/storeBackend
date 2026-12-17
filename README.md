@@ -22,6 +22,7 @@ npm run start:dev
 - API: `http://localhost:3000/api/v1`
 - Health: `GET http://localhost:3000/api/v1/health`
 - Productos: `GET http://localhost:3000/api/v1/products`
+- Transacciones: `POST http://localhost:3000/api/v1/transactions` y `GET http://localhost:3000/api/v1/transactions/:id`
 - **Swagger: `http://localhost:3000/api/docs`** (JSON en `/api/docs-json`; `http://localhost:3000/` redirige aquí)
 
 ### Listado de productos
@@ -57,6 +58,127 @@ curl "http://localhost:3000/api/v1/products?page=1&limit=5&filter=camisa"
 
 `price` está en pesos colombianos (COP). Un parámetro inválido o no declarado responde 400; si la base de datos falla, 503 con `code: "DATABASE_UNAVAILABLE"`.
 
+### Transacciones de pago con tarjeta (Wompi)
+
+Cobra un producto con tarjeta (VISA o MASTERCARD) a través de Wompi y registra el cliente, la transacción y la entrega. Las tablas `customers`, `transactions` y `deliveries` ya existen; esta API no las crea ni las migra.
+
+#### Flujo de sondeo
+
+1. El frontend envía `POST /api/v1/transactions`. El backend valida la entrada, crea o actualiza el cliente por email y guarda la transacción `PENDING` y su entrega `PENDING`. Después tokeniza la tarjeta en Wompi, obtiene los tokens de aceptación y crea la transacción en Wompi. Responde `201` con la transacción, normalmente en `PENDING`.
+2. El frontend sondea `GET /api/v1/transactions/:id` cada 2–3 s, con un número máximo de intentos. Mientras la transacción siga `PENDING`, cada `GET` consulta Wompi.
+3. Cuando Wompi devuelve un estado final, la transacción se finaliza una sola vez, aunque lleguen `GET` concurrentes (`SELECT ... FOR UPDATE`):
+
+| Estado de Wompi | Transacción | Stock | Entrega |
+| --- | --- | --- | --- |
+| `APPROVED` con stock | `APPROVED` | baja en `quantity` | `ASSIGNED` |
+| `APPROVED` sin stock | `APPROVED`, `statusMessage: "OUT_OF_STOCK_REFUND_REQUIRED"` | sin cambios | `CANCELLED` |
+| `DECLINED`, `VOIDED` o `ERROR` | ese estado | sin cambios | `CANCELLED` |
+
+- Si Wompi falla durante el `POST` después de guardar la transacción, se responde `201` con `status: "ERROR"`, `statusMessage` `CARD_TOKENIZATION_FAILED` o `GATEWAY_UNAVAILABLE`, y la entrega `CANCELLED`.
+- Si Wompi no responde durante el `GET`, se responde `200` con el estado guardado.
+- El número de tarjeta y el CVC no se guardan ni se escriben en logs: solo `cardBrand` y `cardLastFour`.
+- Los importes los envía el frontend; el backend solo comprueba que `totalAmount = productAmount + baseFee + deliveryFee`.
+
+#### Crear una transacción
+
+```bash
+curl -X POST http://localhost:3000/api/v1/transactions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "productId": "6f1c2a4e-3b7d-4c1a-9f2e-8d5b6a7c9e01",
+    "quantity": 1,
+    "amounts": { "productAmount": 89900, "baseFee": 3000, "deliveryFee": 12000, "totalAmount": 104900 },
+    "customer": {
+      "fullName": "Ana Pérez",
+      "email": "ana@example.com",
+      "phoneNumber": "3001234567",
+      "legalIdType": "CC",
+      "legalId": "1020304050"
+    },
+    "card": {
+      "number": "4242424242424242",
+      "cvc": "123",
+      "expMonth": "08",
+      "expYear": "28",
+      "cardHolder": "ANA PEREZ",
+      "installments": 1
+    },
+    "delivery": {
+      "recipientName": "Ana Pérez",
+      "phoneNumber": "3001234567",
+      "addressLine1": "Calle 10 # 20-30",
+      "city": "Bogotá",
+      "region": "Cundinamarca",
+      "country": "CO",
+      "postalCode": "110111"
+    }
+  }'
+```
+
+| Campo | Reglas |
+| --- | --- |
+| `productId` | UUID |
+| `quantity` | entero de 1 a 10, ≤ stock actual |
+| `amounts.*` | enteros ≥ 0 en COP; `productAmount` > 0; `totalAmount` = suma de los otros tres |
+| `customer.fullName` | 1–150 caracteres |
+| `customer.email` | email válido, ≤ 150; se guarda en minúsculas |
+| `customer.phoneNumber` / `delivery.phoneNumber` | 7–20 caracteres, dígitos y `+` opcional al inicio |
+| `customer.legalIdType` / `customer.legalId` | opcionales; `CC`, `CE`, `NIT` o `PP` / ≤ 30, obligatorio si viene el tipo |
+| `card.number` | 16 dígitos, Luhn válido, VISA o MASTERCARD |
+| `card.cvc` | 3 dígitos |
+| `card.expMonth` / `card.expYear` | `01`–`12` / 2 dígitos; no vencida a fin de mes |
+| `card.cardHolder` | 5–100 caracteres |
+| `card.installments` | entero de 1 a 36 |
+| `delivery.addressLine1` / `city` / `region` | ≤ 200 / ≤ 100 / ≤ 100 |
+| `delivery.country` | opcional, 2 letras mayúsculas, por defecto `CO` |
+| `delivery.postalCode` | opcional, ≤ 10 |
+
+Respuesta `201` (el `GET` devuelve el mismo esquema con `200`):
+
+```json
+{
+  "id": "0b7e3f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+  "reference": "TX-20261216-AB12CD34",
+  "status": "PENDING",
+  "statusMessage": null,
+  "productId": "6f1c2a4e-3b7d-4c1a-9f2e-8d5b6a7c9e01",
+  "quantity": 1,
+  "amounts": { "productAmount": 89900, "baseFee": 3000, "deliveryFee": 12000, "totalAmount": 104900 },
+  "currency": "COP",
+  "cardBrand": "VISA",
+  "cardLastFour": "4242",
+  "installments": 1,
+  "createdAt": "2026-12-16T15:00:00.000Z",
+  "finalizedAt": null,
+  "delivery": { "id": "9a2d4c1e-0000-4000-8000-000000000001", "status": "PENDING" }
+}
+```
+
+El `id` (UUID) sirve para el sondeo; la `reference` (`TX-YYYYMMDD-XXXXXXXX`) se envía a Wompi y se muestra al cliente.
+
+#### Consultar (y finalizar) una transacción
+
+```bash
+curl http://localhost:3000/api/v1/transactions/0b7e3f2a-1c2d-4e5f-8a9b-0c1d2e3f4a5b
+```
+
+#### Errores
+
+| Caso | HTTP | `code` |
+| --- | --- | --- |
+| Cuerpo inválido o campo no declarado | 400 | `BAD_REQUEST` |
+| `totalAmount` no cuadra | 400 | `AMOUNT_MISMATCH` |
+| Luhn inválido | 400 | `INVALID_CARD_NUMBER` |
+| Franquicia distinta de VISA/MASTERCARD | 400 | `UNSUPPORTED_CARD_BRAND` |
+| Tarjeta vencida | 400 | `CARD_EXPIRED` |
+| `:id` no es UUID | 400 | `BAD_REQUEST` |
+| Producto no existe | 404 | `PRODUCT_NOT_FOUND` |
+| Transacción no existe | 404 | `TRANSACTION_NOT_FOUND` |
+| `quantity` mayor que el stock | 409 | `INSUFFICIENT_STOCK` |
+| Base de datos caída | 503 | `DATABASE_UNAVAILABLE` |
+
+Tarjetas de prueba de Wompi sandbox: `4242424242424242` (VISA, aprobada) y `4111111111111111` (VISA, rechazada).
+
 ## Estructura
 
 ```
@@ -66,14 +188,14 @@ src/
 ├── domain/                          # Sin NestJS ni TypeORM
 │   ├── result.ts                    # Result<T, E> para ROP
 │   ├── errors.ts                    # DomainError y errores tipados
-│   ├── models/                      # Tipos de dominio (health-status.ts)
-│   └── ports/                       # Interfaces + tokens de inyección (health-check.port.ts)
+│   ├── models/                      # Tipos y reglas puras (product.ts, transaction.ts, payment-card.ts, ...)
+│   └── ports/                       # Interfaces + tokens de inyección (payment-gateway.port.ts, ...)
 ├── application/
 │   └── use-cases/                   # Casos de uso: dependen solo de domain
 └── infrastructure/
     ├── config/                      # configuration.ts y env.validation.ts (Joi, falla al arrancar)
-    ├── adapters/                    # Implementaciones de los puertos
-    ├── persistence/                 # Entidades TypeORM (product.orm-entity.ts)
+    ├── adapters/                    # Implementaciones de los puertos (TypeORM, Wompi con fetch nativo)
+    ├── persistence/                 # Entidades TypeORM (products, customers, transactions, deliveries)
     └── http/                        # Controladores, DTOs de respuesta, setup-app.ts,
                                      # domain-error.mapper.ts, all-exceptions.filter.ts
 ```
@@ -148,6 +270,7 @@ Todas las respuestas de error tienen el mismo formato:
 - Rate limit global con `@nestjs/throttler` (`THROTTLE_LIMIT` peticiones cada `THROTTLE_TTL_MS`; si se supera, responde 429).
 - `ValidationPipe` global con `whitelist` y `forbidNonWhitelisted`.
 - Errores 500 sin detalles internos; la configuración se valida al arrancar.
+- Datos de tarjeta: el número y el CVC solo se reenvían a Wompi para tokenizar; nunca se guardan, ni se escriben en logs, ni aparecen en respuestas de error. Desplegar solo detrás de HTTPS.
 
 ## Variables de entorno
 
@@ -165,6 +288,11 @@ Todas las respuestas de error tienen el mismo formato:
 | `CORS_ORIGINS` | **Sí** | — | Orígenes permitidos separados por comas |
 | `THROTTLE_TTL_MS` | No | `60000` | Ventana del rate limit en ms |
 | `THROTTLE_LIMIT` | No | `100` | Peticiones permitidas por ventana |
+| `WOMPI_BASE_URL` | **Sí** | — | URL base de la API de Wompi (sandbox: `https://api-sandbox.co.uat.wompi.dev/v1`) |
+| `WOMPI_PUBLIC_KEY` | **Sí** | — | Llave pública (`pub_stagtest_...`): tokenización de tarjetas y tokens de aceptación |
+| `WOMPI_PRIVATE_KEY` | **Sí** | — | Llave privada (`prv_stagtest_...`): crear y consultar transacciones |
+| `WOMPI_INTEGRITY_SECRET` | **Sí** | — | Secreto de la firma de integridad: `sha256(reference + amount_in_cents + currency + secreto)` |
+| `WOMPI_TIMEOUT_MS` | No | `10000` | Timeout de cada llamada a Wompi en ms |
 
 Si falta una variable obligatoria, la aplicación no arranca e indica cuál falta.
 
@@ -191,7 +319,7 @@ npx jest -t "returns 200"                                         # tests cuyo n
 npx jest --config ./test/jest-e2e.json test/health.e2e-spec.ts    # un archivo e2e
 ```
 
-- Los tests e2e **no necesitan base de datos**: sustituyen el `DataSource` de TypeORM y los puertos por mocks.
+- Los tests e2e **no necesitan base de datos ni Wompi**: sustituyen el `DataSource` de TypeORM, los repositorios y los puertos (incluido `PAYMENT_GATEWAY_PORT`) por mocks.
 - `test/setup-env.ts` define las variables de entorno de los e2e. Usa `THROTTLE_LIMIT=5` para poder probar el rate limit.
 - La cobertura excluye `main.ts`, `*.module.ts` y `*.port.ts`. `npm run test:cov` falla si alguna métrica global baja del 80%.
 

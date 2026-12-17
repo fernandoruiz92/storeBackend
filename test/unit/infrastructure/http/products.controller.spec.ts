@@ -19,7 +19,7 @@ describe('ProductsController', () => {
 
   beforeEach(async () => {
     findPage = jest.fn();
-    const port: ProductRepositoryPort = { findPage };
+    const port: ProductRepositoryPort = { findPage, findById: jest.fn() };
     const moduleRef = await Test.createTestingModule({
       controllers: [ProductsController],
       providers: [

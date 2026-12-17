@@ -133,3 +133,30 @@ describe('escapeLikePattern', () => {
     expect(escapeLikePattern(input)).toBe(expected);
   });
 });
+
+describe('TypeOrmProductRepositoryAdapter.findById', () => {
+  const setup = (found: ProductOrmEntity | null) => {
+    const findOneBy = jest.fn().mockResolvedValue(found);
+    const adapter = new TypeOrmProductRepositoryAdapter({
+      findOneBy,
+    } as unknown as Repository<ProductOrmEntity>);
+    return { adapter, findOneBy };
+  };
+
+  it('returns the mapped product when it exists', async () => {
+    const { adapter, findOneBy } = setup(entity());
+
+    await expect(
+      adapter.findById('6f1c0000-0000-4000-8000-000000000001'),
+    ).resolves.toMatchObject({ sku: 'CAM-001', price: 89900, stock: 12 });
+    expect(findOneBy).toHaveBeenCalledWith({
+      id: '6f1c0000-0000-4000-8000-000000000001',
+    });
+  });
+
+  it('returns null when it does not exist', async () => {
+    const { adapter } = setup(null);
+
+    await expect(adapter.findById('missing')).resolves.toBeNull();
+  });
+});

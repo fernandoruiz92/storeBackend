@@ -9,7 +9,10 @@ import {
   type HealthCheckPort,
 } from '../src/domain/ports/health-check.port';
 import { setupApp } from '../src/infrastructure/http/setup-app';
+import { CustomerOrmEntity } from '../src/infrastructure/persistence/customer.orm-entity';
+import { DeliveryOrmEntity } from '../src/infrastructure/persistence/delivery.orm-entity';
 import { ProductOrmEntity } from '../src/infrastructure/persistence/product.orm-entity';
+import { TransactionOrmEntity } from '../src/infrastructure/persistence/transaction.orm-entity';
 
 describe('Health (e2e)', () => {
   let app: INestApplication<App>;
@@ -24,6 +27,12 @@ describe('Health (e2e)', () => {
       .overrideProvider(getDataSourceToken())
       .useValue({ isInitialized: false })
       .overrideProvider(getRepositoryToken(ProductOrmEntity))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(CustomerOrmEntity))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(TransactionOrmEntity))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(DeliveryOrmEntity))
       .useValue({})
       .overrideProvider(HEALTH_CHECK_PORT)
       .useValue(healthCheck)

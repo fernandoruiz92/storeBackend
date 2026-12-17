@@ -13,6 +13,11 @@ export interface EnvironmentVariables {
   CORS_ORIGINS: string;
   THROTTLE_TTL_MS: number;
   THROTTLE_LIMIT: number;
+  WOMPI_BASE_URL: string;
+  WOMPI_PUBLIC_KEY: string;
+  WOMPI_PRIVATE_KEY: string;
+  WOMPI_INTEGRITY_SECRET: string;
+  WOMPI_TIMEOUT_MS: number;
 }
 
 export const envValidationSchema = Joi.object<EnvironmentVariables>({
@@ -30,6 +35,13 @@ export const envValidationSchema = Joi.object<EnvironmentVariables>({
   CORS_ORIGINS: Joi.string().required(),
   THROTTLE_TTL_MS: Joi.number().integer().positive().default(60000),
   THROTTLE_LIMIT: Joi.number().integer().positive().default(100),
+  WOMPI_BASE_URL: Joi.string()
+    .uri({ scheme: ['http', 'https'] })
+    .required(),
+  WOMPI_PUBLIC_KEY: Joi.string().required(),
+  WOMPI_PRIVATE_KEY: Joi.string().required(),
+  WOMPI_INTEGRITY_SECRET: Joi.string().required(),
+  WOMPI_TIMEOUT_MS: Joi.number().integer().positive().default(10000),
 });
 
 export const envValidationOptions: Joi.ValidationOptions = {

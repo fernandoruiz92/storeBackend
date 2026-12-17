@@ -20,7 +20,7 @@ describe('ListProductsUseCase', () => {
 
   beforeEach(() => {
     findPage = jest.fn();
-    const port: ProductRepositoryPort = { findPage };
+    const port: ProductRepositoryPort = { findPage, findById: jest.fn() };
     useCase = new ListProductsUseCase(port);
   });
 

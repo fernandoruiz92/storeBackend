@@ -8,12 +8,21 @@ export interface DatabaseConfig {
   sslRejectUnauthorized: boolean;
 }
 
+export interface WompiConfig {
+  baseUrl: string;
+  publicKey: string;
+  privateKey: string;
+  integritySecret: string;
+  timeoutMs: number;
+}
+
 export interface AppConfig {
   nodeEnv: string;
   port: number;
   database: DatabaseConfig;
   cors: { origins: string[] };
   throttle: { ttlMs: number; limit: number };
+  wompi: WompiConfig;
 }
 
 const parseList = (value: string | undefined): string[] =>
@@ -40,6 +49,13 @@ export const configuration = (
   throttle: {
     ttlMs: Number(env.THROTTLE_TTL_MS ?? 60000),
     limit: Number(env.THROTTLE_LIMIT ?? 100),
+  },
+  wompi: {
+    baseUrl: (env.WOMPI_BASE_URL ?? '').replace(/\/+$/, ''),
+    publicKey: env.WOMPI_PUBLIC_KEY ?? '',
+    privateKey: env.WOMPI_PRIVATE_KEY ?? '',
+    integritySecret: env.WOMPI_INTEGRITY_SECRET ?? '',
+    timeoutMs: Number(env.WOMPI_TIMEOUT_MS ?? 10000),
   },
 });
 

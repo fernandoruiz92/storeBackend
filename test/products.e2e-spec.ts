@@ -10,7 +10,10 @@ import {
   type ProductRepositoryPort,
 } from '../src/domain/ports/product-repository.port';
 import { setupApp } from '../src/infrastructure/http/setup-app';
+import { CustomerOrmEntity } from '../src/infrastructure/persistence/customer.orm-entity';
+import { DeliveryOrmEntity } from '../src/infrastructure/persistence/delivery.orm-entity';
 import { ProductOrmEntity } from '../src/infrastructure/persistence/product.orm-entity';
+import { TransactionOrmEntity } from '../src/infrastructure/persistence/transaction.orm-entity';
 
 const product: Product = {
   id: '6f1c2a4e-3b7d-4c1a-9f2e-8d5b6a7c9e01',
@@ -28,7 +31,7 @@ describe('Products (e2e)', () => {
 
   beforeEach(async () => {
     findPage = jest.fn();
-    const repository: ProductRepositoryPort = { findPage };
+    const repository: ProductRepositoryPort = { findPage, findById: jest.fn() };
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -36,6 +39,12 @@ describe('Products (e2e)', () => {
       .overrideProvider(getDataSourceToken())
       .useValue({ isInitialized: false })
       .overrideProvider(getRepositoryToken(ProductOrmEntity))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(CustomerOrmEntity))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(TransactionOrmEntity))
+      .useValue({})
+      .overrideProvider(getRepositoryToken(DeliveryOrmEntity))
       .useValue({})
       .overrideProvider(PRODUCT_REPOSITORY_PORT)
       .useValue(repository)

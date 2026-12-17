@@ -8,4 +8,5 @@ export interface ProductRepositoryPort {
     filters: ProductFilters,
     page: PageRequest,
   ): Promise<{ items: Product[]; totalItems: number }>;
+  findById(id: string): Promise<Product | null>;
 }
