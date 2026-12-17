@@ -4,11 +4,17 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CheckHealthUseCase } from '@application/use-cases/check-health.use-case';
+import { ListProductsUseCase } from '@application/use-cases/list-products.use-case';
 import {
   HEALTH_CHECK_PORT,
   type HealthCheckPort,
 } from '@domain/ports/health-check.port';
+import {
+  PRODUCT_REPOSITORY_PORT,
+  type ProductRepositoryPort,
+} from '@domain/ports/product-repository.port';
 import { TypeOrmHealthCheckAdapter } from '@infrastructure/adapters/typeorm-health-check.adapter';
+import { TypeOrmProductRepositoryAdapter } from '@infrastructure/adapters/typeorm-product-repository.adapter';
 import configuration, {
   type DatabaseConfig,
 } from '@infrastructure/config/configuration';
@@ -17,6 +23,8 @@ import {
   envValidationSchema,
 } from '@infrastructure/config/env.validation';
 import { HealthController } from '@infrastructure/http/health.controller';
+import { ProductsController } from '@infrastructure/http/products.controller';
+import { ProductOrmEntity } from '@infrastructure/persistence/product.orm-entity';
 
 @Module({
   imports: [
@@ -57,8 +65,9 @@ import { HealthController } from '@infrastructure/http/health.controller';
         };
       },
     }),
+    TypeOrmModule.forFeature([ProductOrmEntity]),
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, ProductsController],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: HEALTH_CHECK_PORT, useClass: TypeOrmHealthCheckAdapter },
@@ -67,6 +76,16 @@ import { HealthController } from '@infrastructure/http/health.controller';
       inject: [HEALTH_CHECK_PORT],
       useFactory: (healthCheck: HealthCheckPort) =>
         new CheckHealthUseCase(healthCheck),
+    },
+    {
+      provide: PRODUCT_REPOSITORY_PORT,
+      useClass: TypeOrmProductRepositoryAdapter,
+    },
+    {
+      provide: ListProductsUseCase,
+      inject: [PRODUCT_REPOSITORY_PORT],
+      useFactory: (products: ProductRepositoryPort) =>
+        new ListProductsUseCase(products),
     },
   ],
 })
