@@ -274,8 +274,9 @@ export class WompiPaymentGatewayAdapter implements PaymentGatewayPort {
     }
 
     if (response.status >= 400 && response.status < 500) {
+      const detail = await this.errorDetail(response);
       this.logger.warn(
-        `Wompi ${method} ${this.safePath(path)} responded ${response.status}`,
+        `Wompi ${method} ${this.safePath(path)} responded ${response.status}${detail}`,
       );
       return { kind: 'client-error', status: response.status };
     }
@@ -292,6 +293,27 @@ export class WompiPaymentGatewayAdapter implements PaymentGatewayPort {
       this.logger.warn(`Wompi ${method} ${this.safePath(path)} invalid JSON`);
       return { kind: 'unavailable', reason: 'invalid JSON' };
     }
+  }
+
+  /**
+   * Wompi error bodies look like { error: { type, messages: { field: [...] } } }. Only the type
+   * and the field names are kept: the messages can echo card data, so they are never logged.
+   */
+  private async errorDetail(response: Response): Promise<string> {
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      return '';
+    }
+    const error = isRecord(body) ? body.error : undefined;
+    if (!isRecord(error)) return '';
+
+    const type = typeof error.type === 'string' ? ` ${error.type}` : '';
+    const fields = isRecord(error.messages)
+      ? ` [${Object.keys(error.messages).join(', ')}]`
+      : '';
+    return `${type}${fields}`;
   }
 
   /** Avoids writing the public key into logs. */

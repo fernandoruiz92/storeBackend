@@ -111,6 +111,44 @@ describe('WompiPaymentGatewayAdapter', () => {
       expect(logged).not.toContain('"123"');
     });
 
+    it('logs the Wompi error type and field names but not their messages', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse(422, {
+          error: {
+            type: 'INPUT_VALIDATION_ERROR',
+            messages: {
+              number: ['4242424242424242 is not valid'],
+              exp_year: ['must be in the future'],
+            },
+          },
+        }),
+      );
+
+      await adapter.tokenizeCard(card);
+
+      expect(warn).toHaveBeenCalledWith(
+        'Wompi POST /tokens/cards responded 422 INPUT_VALIDATION_ERROR [number, exp_year]',
+      );
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('4242424242424242');
+      expect(logged).not.toContain('must be in the future');
+    });
+
+    it('logs only the status when the 4xx body is not JSON', async () => {
+      fetchMock.mockResolvedValue(
+        new Response('Unauthorized', { status: 401 }),
+      );
+
+      const result = await adapter.tokenizeCard(card);
+
+      expect(result.isFail() && result.error.code).toBe(
+        'CARD_TOKENIZATION_FAILED',
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'Wompi POST /tokens/cards responded 401',
+      );
+    });
+
     it.each([
       ['a 5xx', () => fetchMock.mockResolvedValue(jsonResponse(503, {}))],
       [
