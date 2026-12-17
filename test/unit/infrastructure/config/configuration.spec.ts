@@ -17,6 +17,11 @@ describe('configuration', () => {
       CORS_ORIGINS: 'http://a.com, http://b.com ,',
       THROTTLE_TTL_MS: '1000',
       THROTTLE_LIMIT: '5',
+      WOMPI_BASE_URL: 'https://wompi.test/v1/',
+      WOMPI_PUBLIC_KEY: 'pub',
+      WOMPI_PRIVATE_KEY: 'prv',
+      WOMPI_INTEGRITY_SECRET: 'integrity',
+      WOMPI_TIMEOUT_MS: '2500',
     });
 
     expect(config).toEqual({
@@ -33,6 +38,13 @@ describe('configuration', () => {
       },
       cors: { origins: ['http://a.com', 'http://b.com'] },
       throttle: { ttlMs: 1000, limit: 5 },
+      wompi: {
+        baseUrl: 'https://wompi.test/v1',
+        publicKey: 'pub',
+        privateKey: 'prv',
+        integritySecret: 'integrity',
+        timeoutMs: 2500,
+      },
     });
   });
 
@@ -53,6 +65,13 @@ describe('configuration', () => {
       },
       cors: { origins: [] },
       throttle: { ttlMs: 60000, limit: 100 },
+      wompi: {
+        baseUrl: '',
+        publicKey: '',
+        privateKey: '',
+        integritySecret: '',
+        timeoutMs: 10000,
+      },
     });
   });
 

@@ -3,6 +3,13 @@ import {
   envValidationSchema,
 } from '@infrastructure/config/env.validation';
 
+const wompiEnv = {
+  WOMPI_BASE_URL: 'https://api-sandbox.co.uat.wompi.dev/v1',
+  WOMPI_PUBLIC_KEY: 'pub_stagtest_x',
+  WOMPI_PRIVATE_KEY: 'prv_stagtest_x',
+  WOMPI_INTEGRITY_SECRET: 'stagtest_integrity_x',
+};
+
 const validEnv = {
   NODE_ENV: 'development',
   PORT: '3000',
@@ -14,6 +21,7 @@ const validEnv = {
   CORS_ORIGINS: 'http://localhost:5173',
   THROTTLE_TTL_MS: '60000',
   THROTTLE_LIMIT: '100',
+  ...wompiEnv,
 };
 
 const validate = (env: Record<string, string | undefined>) =>
@@ -34,6 +42,7 @@ describe('envValidationSchema', () => {
       DB_PASSWORD: 'store',
       DB_NAME: 'store',
       CORS_ORIGINS: 'http://localhost:5173',
+      ...wompiEnv,
     });
 
     expect(result.error).toBeUndefined();
@@ -45,17 +54,25 @@ describe('envValidationSchema', () => {
       DB_SSL_REJECT_UNAUTHORIZED: true,
       THROTTLE_TTL_MS: 60000,
       THROTTLE_LIMIT: 100,
+      WOMPI_TIMEOUT_MS: 10000,
     });
   });
 
-  it.each(['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME', 'CORS_ORIGINS'])(
-    'fails naming the variable when %s is missing',
-    (key) => {
-      const { error } = validate({ ...validEnv, [key]: undefined });
+  it.each([
+    'DB_HOST',
+    'DB_USER',
+    'DB_PASSWORD',
+    'DB_NAME',
+    'CORS_ORIGINS',
+    'WOMPI_BASE_URL',
+    'WOMPI_PUBLIC_KEY',
+    'WOMPI_PRIVATE_KEY',
+    'WOMPI_INTEGRITY_SECRET',
+  ])('fails naming the variable when %s is missing', (key) => {
+    const { error } = validate({ ...validEnv, [key]: undefined });
 
-      expect(error?.message).toContain(`"${key}" is required`);
-    },
-  );
+    expect(error?.message).toContain(`"${key}" is required`);
+  });
 
   it('reports every missing variable at once', () => {
     const { error } = validate({});
@@ -95,5 +112,19 @@ describe('envValidationSchema', () => {
     const { error } = validate({ ...validEnv, PORT: 'abc' });
 
     expect(error?.message).toContain('"PORT" must be a number');
+  });
+
+  it('rejects a WOMPI_BASE_URL that is not a URL', () => {
+    const { error } = validate({ ...validEnv, WOMPI_BASE_URL: 'not a url' });
+
+    expect(error?.message).toContain('"WOMPI_BASE_URL" must be a valid uri');
+  });
+
+  it('rejects a non positive WOMPI_TIMEOUT_MS', () => {
+    const { error } = validate({ ...validEnv, WOMPI_TIMEOUT_MS: '0' });
+
+    expect(error?.message).toContain(
+      '"WOMPI_TIMEOUT_MS" must be a positive number',
+    );
   });
 });

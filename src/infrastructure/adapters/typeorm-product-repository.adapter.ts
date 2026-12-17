@@ -53,4 +53,9 @@ export class TypeOrmProductRepositoryAdapter implements ProductRepositoryPort {
 
     return { items: entities.map(toProduct), totalItems };
   }
+
+  async findById(id: string): Promise<Product | null> {
+    const entity = await this.repository.findOneBy({ id });
+    return entity ? toProduct(entity) : null;
+  }
 }
