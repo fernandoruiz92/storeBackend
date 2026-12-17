@@ -2,8 +2,8 @@
 
 > **Status:** Aprobado
 > **Depends on:** —
-> **Date:** 2026-12-16
-> **Objective:** Exponer `GET /api/v1/products` que lista los productos de la tabla `products`, filtrando con un único texto opcional que busca en `sku`, `name` y `description`, y paginando con 5 elementos por página por defecto, configurable por parámetro.
+> **Date:** 2026-12-16 
+> **Objective:** Exponer `GET /api/v1/products` que lista los productos de la tabla `products`, filtrando con un único texto opcional que busca en `sku`, `name` y `description`, y paginando con 5 elementos por página por defecto, configurable por parámetro v2.
 
 ## Por qué existe esta spec
 
