@@ -2,7 +2,7 @@
 
 API REST de la tienda construida con **NestJS** siguiendo **arquitectura hexagonal (Ports & Adapters)** y **Railway Oriented Programming (ROP)**.
 
-Este repositorio contiene el esqueleto base: estructura por capas, configuración validada, seguridad, manejo de errores, conexión a PostgreSQL y un endpoint `health` de referencia. Los dominios de negocio se añaden en specs posteriores (`specs/`).
+Este repositorio contiene: estructura por capas, configuración validada, seguridad, manejo de errores, conexión a PostgreSQL y un endpoint `health` de referencia. Los dominios de negocio se añaden en specs posteriores (`specs/`).
 
 ## Requisitos
 
@@ -333,6 +333,7 @@ Todas las respuestas de error tienen el mismo formato:
 | `WOMPI_PRIVATE_KEY` | **Sí** | — | Llave privada (`prv_stagtest_...`): crear y consultar transacciones |
 | `WOMPI_INTEGRITY_SECRET` | **Sí** | — | Secreto de la firma de integridad: `sha256(reference + amount_in_cents + currency + secreto)` |
 | `WOMPI_TIMEOUT_MS` | No | `10000` | Timeout de cada llamada a Wompi en ms |
+| `API_DOMAIN` | Solo en `docker-compose.prod.yml` | — | Dominio público para el que Caddy emite el certificado HTTPS (no la lee la app) |
 
 Si falta una variable obligatoria, la aplicación no arranca e indica cuál falta.
 
@@ -363,9 +364,92 @@ npx jest --config ./test/jest-e2e.json test/health.e2e-spec.ts    # un archivo e
 - `test/setup-env.ts` define las variables de entorno de los e2e. Usa `THROTTLE_LIMIT=5` para poder probar el rate limit.
 - La cobertura excluye `main.ts`, `*.module.ts` y `*.port.ts`. `npm run test:cov` falla si alguna métrica global baja del 80%.
 
-## Base de datos
+## Modelo de datos
 
-TypeORM usa `autoLoadEntities: true` y `synchronize: false`: el esquema nunca se sincroniza automáticamente. Todo cambio de esquema necesita una migración (todavía no hay ninguna).
+```mermaid
+erDiagram
+    customers ||--o{ transactions : "realiza"
+    products  ||--o{ transactions : "se compra en"
+    transactions ||--o| deliveries : "genera"
+    customers ||--o{ deliveries : "recibe"
+
+    products {
+        UUID id PK
+        VARCHAR sku UK
+        VARCHAR name
+        TEXT description
+        BIGINT price
+        INTEGER stock
+        VARCHAR image_url
+    }
+    customers {
+        UUID id PK
+        VARCHAR full_name
+        VARCHAR email UK
+        VARCHAR phone_number
+        VARCHAR legal_id_type
+        VARCHAR legal_id
+    }
+    transactions {
+        UUID id PK
+        VARCHAR reference UK
+        UUID customer_id FK
+        UUID product_id FK
+        INTEGER quantity
+        BIGINT product_amount
+        BIGINT base_fee
+        BIGINT delivery
+        BIGINT total_amount
+        CHAR currency
+        transaction_status status
+        VARCHAR status_message
+        VARCHAR gateway_transaction_id UK
+        VARCHAR payment_method_type
+        card_brand card_brand
+        CHAR card_last_four
+        SMALLINT installments
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ updated_at
+        TIMESTAMPTZ finalized_at
+    }
+    deliveries {
+        UUID id PK
+        UUID transaction_id FK, UK
+        UUID customer_id FK
+        VARCHAR recipient_name
+        VARCHAR phone_number
+        VARCHAR address_line_1
+        VARCHAR city
+        VARCHAR region
+        CHAR country
+        VARCHAR postal_code
+        delivery_status status
+        TIMESTAMPTZ created_at
+        TIMESTAMPTZ updated_at
+    }
+```
+
+### Relaciones
+
+| Relación | Cardinalidad | Clave foránea | Al borrar el padre |
+| --- | --- | --- | --- |
+| `customers` → `transactions` | 1 : N | `transactions.customer_id` | `RESTRICT` (no se puede borrar un cliente con transacciones) |
+| `products` → `transactions` | 1 : N | `transactions.product_id` | `RESTRICT` (no se puede borrar un producto con transacciones) |
+| `transactions` → `deliveries` | 1 : 0..1 | `deliveries.transaction_id` (`UNIQUE`) | `CASCADE` (la entrega se borra con la transacción) |
+| `customers` → `deliveries` | 1 : N | `deliveries.customer_id` | `RESTRICT` |
+
+### Tablas
+
+- **`products`**: catálogo. `sku` único; `price` es un importe entero en pesos, sin centavos (> 0; se multiplica por 100 al enviarlo a Wompi); `stock` ≥ 0.
+- **`customers`**: comprador. `email` único y validado con `CHECK`; documento de identidad opcional (`CC`, `CE`, `NIT`, `PP`…).
+- **`transactions`**: pago con tarjeta de un producto. `reference` es la referencia propia enviada a la pasarela y `gateway_transaction_id` el id de Wompi. Importes: `product_amount + base_fee + delivery = total_amount` (moneda por defecto `COP`). De la tarjeta solo se guardan marca y últimos 4 dígitos; `installments` entre 1 y 36.
+- **`deliveries`**: envío de una transacción, con los datos del destinatario y la dirección (`country` por defecto `CO`).
+
+Tipos enumerados:
+
+- `transaction_status`: `PENDING`, `APPROVED`, `DECLINED`, `VOIDED`, `ERROR`.
+- `delivery_status`: `PENDING`, `ASSIGNED`, `SHIPPED`, `DELIVERED`, `CANCELLED`.
+- `card_brand`: `VISA`, `MASTERCARD`.
 
 ## Docker
 
@@ -378,6 +462,63 @@ docker compose down
 docker build -t store-backend .
 docker run --rm -p 3000:3000 --env-file .env -e DB_HOST=host.docker.internal store-backend
 ```
+
+## Despliegue en AWS (EC2 + Docker + HTTPS)
+
+Despliegue en una sola instancia EC2 de la capa gratuita, con la base en RDS PostgreSQL. `docker-compose.prod.yml` levanta dos contenedores: la API y [Caddy](https://caddyserver.com), que sirve HTTPS con un certificado de Let's Encrypt que obtiene y renueva solo.
+
+### 1. Instancia EC2 (en la misma región y VPC que RDS)
+
+- AMI **Amazon Linux 2023**, tipo **t3.micro** (*Free tier eligible*), en una subred pública con IP pública. Opcional: una Elastic IP.
+- Security group `store-backend-sg`: 22 (solo desde tu IP), 80 y 443 (desde `0.0.0.0/0`). El puerto 3000 **no** se abre.
+- En el security group de RDS: entrada en 5432 con origen `store-backend-sg`. Cuando todo funcione, quita las reglas `0.0.0.0/0` y desactiva *Publicly accessible* en RDS.
+
+### 2. Dominio gratuito
+
+Crea un subdominio en [DuckDNS](https://www.duckdns.org) (por ejemplo, `store-api.duckdns.org`) que apunte a la IP pública. Sin registro también sirve `<ip-con-guiones>.sslip.io` (por ejemplo, `3-15-20-1.sslip.io`).
+
+### 3. Preparar la instancia
+
+```bash
+ssh -i store.pem ec2-user@<IP_PUBLICA>
+sudo dnf update -y && sudo dnf install -y docker git
+sudo systemctl enable --now docker
+sudo usermod -aG docker ec2-user          # sal y vuelve a entrar por SSH
+# Docker Compose (Amazon Linux no lo incluye)
+sudo mkdir -p /usr/local/lib/docker/cli-plugins
+sudo curl -SL https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64 \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+# 1 GB de swap: t3.micro tiene 1 GB de RAM y el build de Nest puede quedarse sin memoria
+sudo dd if=/dev/zero of=/swapfile bs=1M count=1024 && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile swap swap defaults 0 0' | sudo tee -a /etc/fstab
+```
+
+### 4. Configurar y arrancar
+
+```bash
+git clone <url-del-repo> storeBackend && cd storeBackend
+cp .env.example .env && nano .env
+docker build -t store-backend .
+docker compose -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.prod.yml logs -f api
+```
+
+Valores de producción en `.env`: `DB_HOST` = endpoint de RDS, `DB_SSL=true`, `DB_SSL_REJECT_UNAUTHORIZED=false`, credenciales reales de la base y de Wompi, y `API_DOMAIN` = el dominio del paso 2. `NODE_ENV` y `PORT` los fija el compose. El `.env` **nunca** se sube a git.
+
+### 5. Verificar y actualizar
+
+```bash
+curl https://<API_DOMAIN>/api/v1/health      # 200
+# Swagger: https://<API_DOMAIN>/api/docs
+
+# Desplegar una versión nueva
+git pull && docker build -t store-backend . \
+  && docker compose -f docker-compose.prod.yml up -d && docker image prune -f
+```
+
+Los contenedores usan `restart: unless-stopped`, así que vuelven a levantarse solos después de reiniciar la instancia.
 
 ## Specs
 
