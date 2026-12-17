@@ -1,5 +1,4 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AllExceptionsFilter } from './all-exceptions.filter';
@@ -8,13 +7,9 @@ export const API_PREFIX = 'api/v1';
 export const SWAGGER_PATH = 'api/docs';
 
 export const setupApp = <T extends INestApplication>(app: T): T => {
-  const config = app.get(ConfigService);
-
   app.setGlobalPrefix(API_PREFIX);
   app.use(helmet());
-  app.enableCors({
-    origin: config.get<string[]>('cors.origins', []),
-  });
+  app.enableCors({ origin: '*' });
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

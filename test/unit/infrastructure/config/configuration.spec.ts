@@ -14,7 +14,6 @@ describe('configuration', () => {
       DB_NAME: 'store',
       DB_SSL: 'true',
       DB_SSL_REJECT_UNAUTHORIZED: 'false',
-      CORS_ORIGINS: 'http://a.com, http://b.com ,',
       THROTTLE_TTL_MS: '1000',
       THROTTLE_LIMIT: '5',
       WOMPI_BASE_URL: 'https://wompi.test/v1/',
@@ -36,7 +35,6 @@ describe('configuration', () => {
         ssl: true,
         sslRejectUnauthorized: false,
       },
-      cors: { origins: ['http://a.com', 'http://b.com'] },
       throttle: { ttlMs: 1000, limit: 5 },
       wompi: {
         baseUrl: 'https://wompi.test/v1',
@@ -63,7 +61,6 @@ describe('configuration', () => {
         ssl: false,
         sslRejectUnauthorized: true,
       },
-      cors: { origins: [] },
       throttle: { ttlMs: 60000, limit: 100 },
       wompi: {
         baseUrl: '',

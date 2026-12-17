@@ -48,7 +48,7 @@ Path aliases `@domain/*`, `@application/*`, `@infrastructure/*` are defined in `
 
 ### App bootstrap
 
-`setupApp()` (`infrastructure/http/setup-app.ts`) applies global prefix `api/v1`, helmet, CORS from `CORS_ORIGINS`, global `ValidationPipe` (`whitelist`, `forbidNonWhitelisted`, `transform`), the exception filter, Swagger at `api/docs`, and a `/` → Swagger redirect. It is shared by `main.ts` and the e2e tests — put global app config there, not in `main.ts`. A global `ThrottlerGuard` is registered as `APP_GUARD`.
+`setupApp()` (`infrastructure/http/setup-app.ts`) applies global prefix `api/v1`, helmet, CORS open to any origin (`*`, no credentials), global `ValidationPipe` (`whitelist`, `forbidNonWhitelisted`, `transform`), the exception filter, Swagger at `api/docs`, and a `/` → Swagger redirect. It is shared by `main.ts` and the e2e tests — put global app config there, not in `main.ts`. A global `ThrottlerGuard` is registered as `APP_GUARD`.
 
 TypeORM uses `autoLoadEntities: true` and `synchronize: false` (schema changes need migrations, none exist yet).
 

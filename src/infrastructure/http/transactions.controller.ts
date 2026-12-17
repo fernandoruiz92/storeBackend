@@ -42,7 +42,7 @@ export class TransactionsController {
     summary:
       'Create a PENDING transaction with its customer and delivery and charge the card in Wompi',
     description:
-      'Wompi usually answers PENDING: poll GET /transactions/:id until the status is final. A Wompi failure after the transaction is created responds 201 with status ERROR.',
+      'Wompi usually answers PENDING: poll GET /transactions/:id until the status is final. Idempotent by id: a known id returns the stored transaction without charging again, or 409 TRANSACTION_ID_CONFLICT if productId or totalAmount differ. If Wompi rejects the charge it responds 201 with status ERROR; if the outcome is unknown, 201 with status PENDING.',
   })
   @ApiCreatedResponse({ type: TransactionResponse })
   @ApiBadRequestResponse({ type: ErrorResponse })
@@ -53,6 +53,7 @@ export class TransactionsController {
     @Body() body: CreateTransactionRequestDto,
   ): Promise<TransactionResponse> {
     const result = await this.createTransaction.execute({
+      id: body.id,
       productId: body.productId,
       quantity: body.quantity,
       amounts: { ...body.amounts },
@@ -66,7 +67,7 @@ export class TransactionsController {
   @Get(':id')
   @ApiOperation({
     summary:
-      'Get a transaction; if it is PENDING, poll Wompi and finalize it when Wompi has a final status',
+      'Get a transaction; if it is PENDING, poll Wompi (by id, or by reference when the outcome of the charge is unknown) and finalize it when Wompi has a final status',
   })
   @ApiOkResponse({ type: TransactionResponse })
   @ApiBadRequestResponse({ type: ErrorResponse })

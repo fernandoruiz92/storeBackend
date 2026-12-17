@@ -5,6 +5,8 @@ import { ServiceUnavailableError, ValidationError } from '@domain/errors';
 import type { PaymentCard } from '@domain/models/payment-card';
 import {
   CARD_TOKENIZATION_FAILED,
+  GATEWAY_OUTCOME_UNKNOWN,
+  GATEWAY_REJECTED,
   GATEWAY_UNAVAILABLE,
   type TransactionStatus,
 } from '@domain/models/transaction';
@@ -18,6 +20,7 @@ import type { WompiConfig } from '@infrastructure/config/configuration';
 
 type WompiTransactionData = {
   id?: unknown;
+  reference?: unknown;
   status?: unknown;
   status_message?: unknown;
 };
@@ -58,6 +61,14 @@ const unavailable = () =>
     'Payment gateway is unavailable',
     GATEWAY_UNAVAILABLE,
   );
+
+const outcomeUnknown = () =>
+  new ServiceUnavailableError(
+    'The payment gateway did not confirm the charge',
+    GATEWAY_OUTCOME_UNKNOWN,
+  );
+
+const HTTP_REQUEST_TIMEOUT = 408;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -106,7 +117,9 @@ export class WompiPaymentGatewayAdapter implements PaymentGatewayPort {
 
   async createTransaction(
     input: CreateGatewayTransactionInput,
-  ): Promise<Result<GatewayTransactionResult, ServiceUnavailableError>> {
+  ): Promise<
+    Result<GatewayTransactionResult, ValidationError | ServiceUnavailableError>
+  > {
     const tokens = await this.getAcceptanceTokens();
     if (!tokens) return Result.fail(unavailable());
 
@@ -132,7 +145,19 @@ export class WompiPaymentGatewayAdapter implements PaymentGatewayPort {
         },
       },
     });
-    return this.toTransactionResult(outcome);
+    if (
+      outcome.kind === 'client-error' &&
+      outcome.status !== HTTP_REQUEST_TIMEOUT
+    ) {
+      return Result.fail(
+        new ValidationError(
+          'The payment gateway rejected the transaction',
+          GATEWAY_REJECTED,
+        ),
+      );
+    }
+    // The request was sent: without a readable answer it may have been charged.
+    return this.toTransactionResult(outcome).mapError(outcomeUnknown);
   }
 
   async getTransaction(
@@ -144,6 +169,36 @@ export class WompiPaymentGatewayAdapter implements PaymentGatewayPort {
       { token: this.config.privateKey },
     );
     return this.toTransactionResult(outcome);
+  }
+
+  /**
+   * GET /transactions?reference= is not in the public Wompi docs (see README). Only an empty list
+   * means "not found": any other unexpected answer is a failure, so a real charge is never
+   * taken for a missing one.
+   */
+  async findTransactionByReference(
+    reference: string,
+  ): Promise<Result<GatewayTransactionResult | null, ServiceUnavailableError>> {
+    const outcome = await this.request(
+      'GET',
+      `/transactions?reference=${encodeURIComponent(reference)}`,
+      { token: this.config.privateKey },
+    );
+    if (outcome.kind !== 'ok') return Result.fail(unavailable());
+
+    const data = (outcome.body as WompiResponse<unknown> | null)?.data;
+    if (Array.isArray(data)) {
+      if (data.length === 0) return Result.ok(null);
+      const match = data.find(
+        (item: unknown): item is WompiTransactionData =>
+          isRecord(item) && item.reference === reference,
+      );
+      if (match) {
+        return this.toTransactionResult({ kind: 'ok', body: { data: match } });
+      }
+    }
+    this.logger.warn('Unexpected Wompi response to a search by reference');
+    return Result.fail(unavailable());
   }
 
   private async getAcceptanceTokens(): Promise<{

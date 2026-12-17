@@ -1,5 +1,4 @@
 import { Body, Controller, Get, INestApplication, Post } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { IsString } from 'class-validator';
 import request from 'supertest';
@@ -29,12 +28,6 @@ describe('setupApp', () => {
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      imports: [
-        ConfigModule.forRoot({
-          ignoreEnvFile: true,
-          load: [() => ({ cors: { origins: ['http://allowed.test'] } })],
-        }),
-      ],
       controllers: [ItemsController],
     }).compile();
 
@@ -66,18 +59,34 @@ describe('setupApp', () => {
     expect(response.headers['x-powered-by']).toBeUndefined();
   });
 
-  it('allows only configured CORS origins', async () => {
-    const allowed = await request(app.getHttpServer())
-      .get('/api/v1/items/boom')
-      .set('Origin', 'http://allowed.test');
-    const denied = await request(app.getHttpServer())
-      .get('/api/v1/items/boom')
-      .set('Origin', 'http://evil.test');
-
-    expect(allowed.headers['access-control-allow-origin']).toBe(
-      'http://allowed.test',
+  it('allows CORS requests from any origin without credentials', async () => {
+    const responses = await Promise.all(
+      ['http://allowed.test', 'http://other.test'].map((origin) =>
+        request(app.getHttpServer())
+          .get('/api/v1/items/boom')
+          .set('Origin', origin),
+      ),
     );
-    expect(denied.headers['access-control-allow-origin']).toBeUndefined();
+
+    for (const response of responses) {
+      expect(response.headers['access-control-allow-origin']).toBe('*');
+      expect(
+        response.headers['access-control-allow-credentials'],
+      ).toBeUndefined();
+    }
+  });
+
+  it('answers CORS preflight requests for any origin', async () => {
+    const response = await request(app.getHttpServer())
+      .options('/api/v1/items')
+      .set('Origin', 'http://other.test')
+      .set('Access-Control-Request-Method', 'POST')
+      .expect(204);
+
+    expect(response.headers['access-control-allow-origin']).toBe('*');
+    expect(
+      response.headers['access-control-allow-credentials'],
+    ).toBeUndefined();
   });
 
   it('rejects non whitelisted properties', async () => {

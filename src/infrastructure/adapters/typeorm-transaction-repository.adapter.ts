@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  type QueryDeepPartialEntity,
+} from 'typeorm';
 import type { CustomerData } from '@domain/models/customer';
 import type { DeliveryStatus } from '@domain/models/delivery';
 import {
@@ -10,6 +14,7 @@ import {
 } from '@domain/models/transaction';
 import type {
   CreatePendingTransactionInput,
+  CreatePendingTransactionResult,
   FinalizeTransactionInput,
   TransactionRepositoryPort,
 } from '@domain/ports/transaction-repository.port';
@@ -77,12 +82,14 @@ export const toTransaction = (
 export class TypeOrmTransactionRepositoryAdapter implements TransactionRepositoryPort {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
-  createPending(input: CreatePendingTransactionInput): Promise<Transaction> {
+  createPending(
+    input: CreatePendingTransactionInput,
+  ): Promise<CreatePendingTransactionResult> {
     return this.dataSource.transaction(async (manager) => {
       const customerId = await this.upsertCustomer(manager, input.customer);
-      const id = randomUUID();
+      const { id } = input;
 
-      await manager.insert(TransactionOrmEntity, {
+      const created = await this.insertIfNew(manager, {
         id,
         reference: input.reference,
         customerId,
@@ -104,6 +111,9 @@ export class TypeOrmTransactionRepositoryAdapter implements TransactionRepositor
         updatedAt: NOW,
         finalizedAt: null,
       });
+      if (!created) {
+        return { transaction: await this.load(manager, id), created };
+      }
 
       await manager.insert(DeliveryOrmEntity, {
         id: randomUUID(),
@@ -121,7 +131,7 @@ export class TypeOrmTransactionRepositoryAdapter implements TransactionRepositor
         updatedAt: NOW,
       });
 
-      return this.load(manager, id);
+      return { transaction: await this.load(manager, id), created };
     });
   }
 
@@ -206,11 +216,31 @@ export class TypeOrmTransactionRepositoryAdapter implements TransactionRepositor
         customer.fullName,
         customer.email,
         customer.phoneNumber,
-        customer.legalIdType ?? null,
-        customer.legalId ?? null,
+        customer.legalIdType,
+        customer.legalId,
       ],
     );
     return rows[0].id;
+  }
+
+  /**
+   * Returns false when the id already existed. A concurrent insert of the same id waits here
+   * until the first one commits.
+   */
+  private async insertIfNew(
+    manager: EntityManager,
+    values: QueryDeepPartialEntity<TransactionOrmEntity>,
+  ): Promise<boolean> {
+    const result = await manager
+      .createQueryBuilder()
+      .insert()
+      .into(TransactionOrmEntity)
+      .values(values)
+      // Nothing to overwrite: ON CONFLICT (id) DO NOTHING.
+      .orUpdate([], ['id'])
+      .returning('id')
+      .execute();
+    return (result.raw as unknown[]).length === 1;
   }
 
   /** Atomic: only discounts when there is enough stock. */

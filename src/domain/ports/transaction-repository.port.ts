@@ -12,6 +12,8 @@ export const TRANSACTION_REPOSITORY_PORT = Symbol(
 );
 
 export type CreatePendingTransactionInput = {
+  /** Chosen by the client: it makes the creation idempotent. */
+  id: string;
   reference: string;
   productId: string;
   quantity: number;
@@ -23,6 +25,12 @@ export type CreatePendingTransactionInput = {
   installments: number;
 };
 
+export type CreatePendingTransactionResult = {
+  transaction: Transaction;
+  /** false = the id already existed and the stored transaction is returned. */
+  created: boolean;
+};
+
 export type FinalizeTransactionInput = {
   status: FinalTransactionStatus;
   statusMessage: string | null;
@@ -31,7 +39,9 @@ export type FinalizeTransactionInput = {
 
 export interface TransactionRepositoryPort {
   /** One DB transaction: customer upsert by email + PENDING transaction + PENDING delivery. */
-  createPending(input: CreatePendingTransactionInput): Promise<Transaction>;
+  createPending(
+    input: CreatePendingTransactionInput,
+  ): Promise<CreatePendingTransactionResult>;
   attachGatewayTransaction(
     id: string,
     gatewayTransactionId: string,

@@ -71,6 +71,7 @@ const expectedResponse = {
 };
 
 const validBody = (): Record<string, unknown> => ({
+  id: TX_ID,
   productId: '6f1c0000-0000-4000-8000-000000000001',
   quantity: 1,
   amounts: {
@@ -135,6 +136,7 @@ describe('TransactionsController', () => {
     expect(response).toEqual(expectedResponse);
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({
+        id: TX_ID,
         productId: '6f1c0000-0000-4000-8000-000000000001',
         quantity: 1,
         customer: expect.objectContaining({
@@ -216,6 +218,8 @@ describe('CreateTransactionRequestDto', () => {
       fullName: 'Ana',
       email: 'ana@example.com',
       phoneNumber: '3001234567',
+      legalIdType: 'CC',
+      legalId: '1020304050',
     };
     body.delivery = {
       recipientName: 'Ana',
@@ -229,6 +233,8 @@ describe('CreateTransactionRequestDto', () => {
   });
 
   it.each([
+    [{ id: undefined }, 'id'],
+    [{ id: 'not-a-uuid' }, 'id'],
     [{ productId: 'not-a-uuid' }, 'productId'],
     [{ quantity: 0 }, 'quantity'],
     [{ quantity: 11 }, 'quantity'],
@@ -250,6 +256,7 @@ describe('CreateTransactionRequestDto', () => {
     ['customer', { phoneNumber: '123456' }, 'customer.phoneNumber'],
     ['customer', { phoneNumber: '300-123-4567' }, 'customer.phoneNumber'],
     ['customer', { legalIdType: 'XX' }, 'customer.legalIdType'],
+    ['customer', { legalIdType: undefined }, 'customer.legalIdType'],
     ['customer', { legalId: undefined }, 'customer.legalId'],
     ['customer', { legalId: 'x'.repeat(31) }, 'customer.legalId'],
     ['card', { number: '424242424242424' }, 'card.number'],
@@ -269,15 +276,6 @@ describe('CreateTransactionRequestDto', () => {
     ['delivery', { postalCode: 'x'.repeat(11) }, 'delivery.postalCode'],
   ] as const)('rejects %s %p', async (part, patch, path) => {
     expect(await errorsFor(withPart(part, patch))).toContain(path);
-  });
-
-  it('requires legalId only when legalIdType is present', async () => {
-    const body = withPart('customer', {
-      legalIdType: undefined,
-      legalId: undefined,
-    });
-
-    expect(await errorsFor(body)).toEqual([]);
   });
 
   it('never echoes the card number or CVC in validation messages', async () => {

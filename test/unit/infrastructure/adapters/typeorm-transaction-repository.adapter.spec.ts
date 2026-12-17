@@ -1,4 +1,4 @@
-import type { DataSource, EntityManager } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import type { CreatePendingTransactionInput } from '@domain/ports/transaction-repository.port';
 import {
   TransactionNotFoundException,
@@ -62,6 +62,7 @@ const deliveryEntity = (
   });
 
 const createInput = (): CreatePendingTransactionInput => ({
+  id: TX_ID,
   reference: 'TX-20261216-AB12CD34',
   productId: PRODUCT_ID,
   quantity: 2,
@@ -75,6 +76,8 @@ const createInput = (): CreatePendingTransactionInput => ({
     fullName: 'Ana Pérez',
     email: 'ana@example.com',
     phoneNumber: '3001234567',
+    legalIdType: 'CC',
+    legalId: '1020304050',
   },
   delivery: {
     recipientName: 'Ana Pérez',
@@ -102,6 +105,15 @@ const setup = () => {
   updateBuilder.where.mockReturnValue(updateBuilder);
   updateBuilder.setParameters.mockReturnValue(updateBuilder);
 
+  const insertBuilder = {
+    into: jest.fn().mockReturnThis(),
+    values: jest.fn().mockReturnThis(),
+    orUpdate: jest.fn().mockReturnThis(),
+    returning: jest.fn().mockReturnThis(),
+    execute: jest.fn().mockResolvedValue({ raw: [{ id: TX_ID }] }),
+  };
+  const queryBuilder = { ...updateBuilder, insert: () => insertBuilder };
+
   const manager = {
     query: jest.fn().mockResolvedValue([{ id: CUSTOMER_ID }]),
     insert: jest.fn().mockResolvedValue(undefined),
@@ -117,7 +129,7 @@ const setup = () => {
           : deliveryEntity(),
       ),
     ),
-    createQueryBuilder: jest.fn().mockReturnValue(updateBuilder),
+    createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
   };
   const dataSource = {
     manager,
@@ -128,15 +140,16 @@ const setup = () => {
   const adapter = new TypeOrmTransactionRepositoryAdapter(
     dataSource as unknown as DataSource,
   );
-  return { adapter, manager, dataSource, updateBuilder };
+  return { adapter, manager, dataSource, updateBuilder, insertBuilder };
 };
 
 describe('TypeOrmTransactionRepositoryAdapter', () => {
   describe('createPending', () => {
     it('upserts the customer and inserts the transaction and delivery in one DB transaction', async () => {
-      const { adapter, manager, dataSource } = setup();
+      const { adapter, manager, dataSource, insertBuilder } = setup();
 
-      const result = await adapter.createPending(createInput());
+      const { transaction, created } =
+        await adapter.createPending(createInput());
 
       expect(dataSource.transaction).toHaveBeenCalledTimes(1);
       expect(manager.query).toHaveBeenCalledWith(UPSERT_CUSTOMER_SQL, [
@@ -144,17 +157,19 @@ describe('TypeOrmTransactionRepositoryAdapter', () => {
         'Ana Pérez',
         'ana@example.com',
         '3001234567',
-        null,
-        null,
+        'CC',
+        '1020304050',
       ]);
       expect(UPSERT_CUSTOMER_SQL).toContain('ON CONFLICT (email) DO UPDATE');
 
-      const [transactionCall, deliveryCall] = manager.insert.mock.calls as [
-        [unknown, Record<string, unknown>],
-        [unknown, Record<string, unknown>],
+      expect(created).toBe(true);
+      expect(insertBuilder.into).toHaveBeenCalledWith(TransactionOrmEntity);
+      expect(insertBuilder.orUpdate).toHaveBeenCalledWith([], ['id']);
+      const [values] = insertBuilder.values.mock.calls[0] as [
+        Record<string, unknown>,
       ];
-      expect(transactionCall[0]).toBe(TransactionOrmEntity);
-      expect(transactionCall[1]).toMatchObject({
+      expect(values).toMatchObject({
+        id: TX_ID,
         reference: 'TX-20261216-AB12CD34',
         customerId: CUSTOMER_ID,
         productId: PRODUCT_ID,
@@ -170,16 +185,20 @@ describe('TypeOrmTransactionRepositoryAdapter', () => {
         cardLastFour: '4242',
         installments: 1,
       });
+      expect(manager.insert).toHaveBeenCalledTimes(1);
+      const [deliveryCall] = manager.insert.mock.calls as [
+        [unknown, Record<string, unknown>],
+      ];
       expect(deliveryCall[0]).toBe(DeliveryOrmEntity);
       expect(deliveryCall[1]).toMatchObject({
-        transactionId: transactionCall[1].id,
+        transactionId: TX_ID,
         customerId: CUSTOMER_ID,
         status: 'PENDING',
         postalCode: null,
         country: 'CO',
       });
 
-      expect(result).toMatchObject({
+      expect(transaction).toMatchObject({
         id: TX_ID,
         status: 'PENDING',
         amounts: { totalAmount: 104900 },
@@ -187,16 +206,28 @@ describe('TypeOrmTransactionRepositoryAdapter', () => {
       });
     });
 
-    it('passes the legal id when present', async () => {
-      const { adapter, manager } = setup();
-      const input = createInput();
-      input.customer = { ...input.customer, legalIdType: 'CC', legalId: '1' };
+    it('returns the stored transaction, without another delivery, when the id already exists', async () => {
+      const { adapter, manager, insertBuilder } = setup();
+      insertBuilder.execute.mockResolvedValue({ raw: [] });
 
-      await adapter.createPending(input);
+      const result = await adapter.createPending(createInput());
 
-      expect(manager.query).toHaveBeenCalledWith(
-        UPSERT_CUSTOMER_SQL,
-        expect.arrayContaining(['CC', '1']),
+      expect(result.created).toBe(false);
+      expect(result.transaction.id).toBe(TX_ID);
+      expect(manager.insert).not.toHaveBeenCalled();
+    });
+
+    it('builds INSERT ... ON CONFLICT (id) DO NOTHING', () => {
+      const sql = new DataSource({ type: 'postgres' })
+        .createQueryBuilder()
+        .insert()
+        .into('transactions', ['id'])
+        .values({ id: TX_ID })
+        .orUpdate([], ['id'])
+        .getSql();
+
+      expect(sql.replace(/\s+/g, ' ')).toContain(
+        'ON CONFLICT ( "id" ) DO NOTHING',
       );
     });
 

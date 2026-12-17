@@ -3,7 +3,11 @@ import {
   CreateTransactionUseCase,
   type CreateTransactionCommand,
 } from '@application/use-cases/create-transaction.use-case';
-import { ServiceUnavailableError, ValidationError } from '@domain/errors';
+import {
+  ConflictError,
+  ServiceUnavailableError,
+  ValidationError,
+} from '@domain/errors';
 import type { Product } from '@domain/models/product';
 import type { Transaction } from '@domain/models/transaction';
 import type { PaymentGatewayPort } from '@domain/ports/payment-gateway.port';
@@ -28,6 +32,7 @@ const product: Product = {
 const command = (
   overrides: Partial<CreateTransactionCommand> = {},
 ): CreateTransactionCommand => ({
+  id: TX_ID,
   productId: PRODUCT_ID,
   quantity: 1,
   amounts: {
@@ -40,6 +45,8 @@ const command = (
     fullName: 'Ana Pérez',
     email: '  Ana@Example.COM ',
     phoneNumber: '3001234567',
+    legalIdType: 'CC',
+    legalId: '1020304050',
   },
   card: {
     number: '4242424242424242',
@@ -105,7 +112,11 @@ const setup = () => {
     'finalize',
     'findById',
   ]);
-  transactions.createPending.mockResolvedValue(pendingTransaction());
+  transactions.findById.mockResolvedValue(null);
+  transactions.createPending.mockResolvedValue({
+    transaction: pendingTransaction(),
+    created: true,
+  });
   transactions.attachGatewayTransaction.mockResolvedValue(undefined);
   transactions.finalize.mockImplementation((_id, result) =>
     Promise.resolve(
@@ -121,6 +132,7 @@ const setup = () => {
     'tokenizeCard',
     'createTransaction',
     'getTransaction',
+    'findTransactionByReference',
   ]);
   gateway.tokenizeCard.mockResolvedValue(Result.ok('tok_1'));
   gateway.createTransaction.mockResolvedValue(
@@ -155,6 +167,7 @@ describe('CreateTransactionUseCase', () => {
       gatewayTransactionId: 'wompi-1',
     });
     expect(transactions.createPending).toHaveBeenCalledWith({
+      id: TX_ID,
       reference: 'TX-20261216-AB12CD34',
       productId: PRODUCT_ID,
       quantity: 1,
@@ -163,6 +176,8 @@ describe('CreateTransactionUseCase', () => {
         fullName: 'Ana Pérez',
         email: 'ana@example.com',
         phoneNumber: '3001234567',
+        legalIdType: 'CC',
+        legalId: '1020304050',
       },
       delivery: { ...command().delivery, country: 'CO' },
       cardBrand: 'VISA',
@@ -244,6 +259,11 @@ describe('CreateTransactionUseCase', () => {
       'the card is expired',
       { card: { ...command().card, expMonth: '11', expYear: '26' } },
       'CARD_EXPIRED',
+    ],
+    [
+      'legalId does not match its type',
+      { customer: { ...command().customer, legalId: '123' } },
+      'INVALID_LEGAL_ID',
     ],
     ['quantity is 0', { quantity: 0 }, 'INVALID_QUANTITY'],
     ['quantity is 11', { quantity: 11 }, 'INVALID_QUANTITY'],
@@ -332,7 +352,129 @@ describe('CreateTransactionUseCase', () => {
     expect(result.isOk() && result.value.status).toBe('ERROR');
   });
 
-  it('finalizes as ERROR with GATEWAY_UNAVAILABLE when creating the gateway transaction fails', async () => {
+  it('keeps the transaction PENDING when the outcome of the charge is unknown', async () => {
+    const { useCase, transactions, gateway } = setup();
+    gateway.createTransaction.mockResolvedValue(
+      Result.fail(
+        new ServiceUnavailableError('timeout', 'GATEWAY_OUTCOME_UNKNOWN'),
+      ),
+    );
+
+    const result = await useCase.execute(command());
+
+    expect(result.isOk() && result.value).toMatchObject({
+      status: 'PENDING',
+      gatewayTransactionId: null,
+    });
+    expect(transactions.finalize).not.toHaveBeenCalled();
+    expect(transactions.attachGatewayTransaction).not.toHaveBeenCalled();
+  });
+
+  it('keeps the transaction PENDING when the charge throws unexpectedly', async () => {
+    const { useCase, transactions, gateway } = setup();
+    gateway.createTransaction.mockRejectedValue(new Error('boom'));
+
+    const result = await useCase.execute(command());
+
+    expect(result.isOk() && result.value.status).toBe('PENDING');
+    expect(transactions.finalize).not.toHaveBeenCalled();
+  });
+
+  it('finalizes as ERROR with GATEWAY_REJECTED when the gateway rejects the charge', async () => {
+    const { useCase, transactions, gateway } = setup();
+    gateway.createTransaction.mockResolvedValue(
+      Result.fail(new ValidationError('rejected', 'GATEWAY_REJECTED')),
+    );
+
+    const result = await useCase.execute(command());
+
+    expect(transactions.finalize).toHaveBeenCalledWith(TX_ID, {
+      status: 'ERROR',
+      statusMessage: 'GATEWAY_REJECTED',
+    });
+    expect(result.isOk() && result.value.status).toBe('ERROR');
+  });
+
+  describe('idempotency', () => {
+    it('returns the stored transaction without validating, checking stock or charging', async () => {
+      const { useCase, products, transactions, gateway } = setup();
+      const stored = pendingTransaction({ status: 'APPROVED' });
+      transactions.findById.mockResolvedValue(stored);
+      products.findById.mockResolvedValue({ ...product, stock: 0 });
+
+      const result = await useCase.execute(
+        command({ card: { ...command().card, expYear: '20' } }),
+      );
+
+      expect(result.isOk() && result.value).toBe(stored);
+      expect(transactions.findById).toHaveBeenCalledWith(TX_ID);
+      expect(products.findById).not.toHaveBeenCalled();
+      expect(transactions.createPending).not.toHaveBeenCalled();
+      expect(gateway.tokenizeCard).not.toHaveBeenCalled();
+      expect(gateway.createTransaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['productId', { productId: 'other' }],
+      ['totalAmount', { amounts: { ...command().amounts, totalAmount: 1 } }],
+    ])(
+      'fails with TRANSACTION_ID_CONFLICT for another %s',
+      async (_label, overrides) => {
+        const { useCase, transactions, gateway } = setup();
+        transactions.findById.mockResolvedValue(pendingTransaction());
+
+        const result = await useCase.execute(command(overrides));
+
+        expect(result.isFail() && result.error).toBeInstanceOf(ConflictError);
+        expect(failCode(result)).toBe('TRANSACTION_ID_CONFLICT');
+        expect(gateway.tokenizeCard).not.toHaveBeenCalled();
+      },
+    );
+
+    it('charges once when two requests with the same id race', async () => {
+      const { useCase, transactions, gateway } = setup();
+      let inserted = false;
+      transactions.createPending.mockImplementation(() => {
+        const created = !inserted;
+        inserted = true;
+        return Promise.resolve({ transaction: pendingTransaction(), created });
+      });
+
+      const results = await Promise.all([
+        useCase.execute(command()),
+        useCase.execute(command()),
+      ]);
+
+      expect(results.every((result) => result.isOk())).toBe(true);
+      expect(transactions.createPending).toHaveBeenCalledTimes(2);
+      expect(gateway.tokenizeCard).toHaveBeenCalledTimes(1);
+      expect(gateway.createTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails with TRANSACTION_ID_CONFLICT when it loses the race against another purchase', async () => {
+      const { useCase, transactions, gateway } = setup();
+      transactions.createPending.mockResolvedValue({
+        transaction: pendingTransaction({ productId: 'other' }),
+        created: false,
+      });
+
+      const result = await useCase.execute(command());
+
+      expect(failCode(result)).toBe('TRANSACTION_ID_CONFLICT');
+      expect(gateway.tokenizeCard).not.toHaveBeenCalled();
+    });
+
+    it('fails with DATABASE_UNAVAILABLE when looking up the id throws', async () => {
+      const { useCase, transactions } = setup();
+      transactions.findById.mockRejectedValue(new Error('down'));
+
+      expect(failCode(await useCase.execute(command()))).toBe(
+        'DATABASE_UNAVAILABLE',
+      );
+    });
+  });
+
+  it('finalizes as ERROR with GATEWAY_UNAVAILABLE when the gateway fails before charging', async () => {
     const { useCase, transactions, gateway } = setup();
     gateway.createTransaction.mockResolvedValue(
       Result.fail(new ServiceUnavailableError('down', 'GATEWAY_UNAVAILABLE')),

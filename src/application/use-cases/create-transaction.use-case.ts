@@ -5,7 +5,7 @@ import {
   ServiceUnavailableError,
   ValidationError,
 } from '@domain/errors';
-import type { CustomerData } from '@domain/models/customer';
+import { isValidLegalId, type CustomerData } from '@domain/models/customer';
 import {
   DEFAULT_DELIVERY_COUNTRY,
   type DeliveryData,
@@ -21,6 +21,7 @@ import {
 } from '@domain/models/payment-card';
 import type { Product } from '@domain/models/product';
 import {
+  GATEWAY_OUTCOME_UNKNOWN,
   GATEWAY_UNAVAILABLE,
   MAX_QUANTITY,
   isAmountConsistent,
@@ -38,6 +39,8 @@ import type { TransactionRepositoryPort } from '@domain/ports/transaction-reposi
 import { Result } from '@domain/result';
 
 export type CreateTransactionCommand = {
+  /** Client generated UUID. Repeating it never charges twice. */
+  id: string;
   productId: string;
   quantity: number;
   amounts: TransactionAmounts;
@@ -66,9 +69,10 @@ const fromDatabase = async <T>(
   }
 };
 
-/** Runs a gateway call; an unexpected exception counts as GATEWAY_UNAVAILABLE. */
+/** Runs a gateway call; an unexpected exception becomes a failure with `exceptionCode`. */
 const fromGateway = async <T, E extends DomainError>(
   work: () => Promise<Result<T, E>>,
+  exceptionCode: string,
 ): Promise<Result<T, E | ServiceUnavailableError>> => {
   try {
     return await work();
@@ -76,7 +80,7 @@ const fromGateway = async <T, E extends DomainError>(
     return Result.fail(
       new ServiceUnavailableError(
         'Payment gateway is unavailable',
-        GATEWAY_UNAVAILABLE,
+        exceptionCode,
       ),
     );
   }
@@ -95,6 +99,10 @@ export class CreateTransactionUseCase {
     command: CreateTransactionCommand,
   ): Promise<Result<Transaction, CreateTransactionError>> {
     try {
+      // First of all: a retry must not fail because the first attempt took the last unit.
+      const existing = await this.transactions.findById(command.id);
+      if (existing) return this.replay(existing, command);
+
       return await this.validate(command).flatMapAsync((cardBrand) =>
         this.checkStock(command).then((stock) =>
           stock.flatMapAsync(() => this.createAndCharge(command, cardBrand)),
@@ -105,10 +113,29 @@ export class CreateTransactionUseCase {
     }
   }
 
+  /** The id was already used: returns the stored transaction without charging again. */
+  private replay(
+    stored: Transaction,
+    command: CreateTransactionCommand,
+  ): Result<Transaction, ConflictError> {
+    if (
+      stored.productId !== command.productId ||
+      stored.amounts.totalAmount !== command.amounts.totalAmount
+    ) {
+      return Result.fail(
+        new ConflictError(
+          'The transaction id was already used for another purchase',
+          'TRANSACTION_ID_CONFLICT',
+        ),
+      );
+    }
+    return Result.ok(stored);
+  }
+
   private validate(
     command: CreateTransactionCommand,
   ): Result<CardBrand, ValidationError> {
-    const { quantity, amounts, card } = command;
+    const { quantity, amounts, customer, card } = command;
 
     if (
       !Number.isInteger(quantity) ||
@@ -127,6 +154,14 @@ export class CreateTransactionUseCase {
         new ValidationError(
           'totalAmount must be productAmount + baseFee + deliveryFee',
           'AMOUNT_MISMATCH',
+        ),
+      );
+    }
+    if (!isValidLegalId(customer.legalIdType, customer.legalId)) {
+      return Result.fail(
+        new ValidationError(
+          'legalId does not match the format of legalIdType',
+          'INVALID_LEGAL_ID',
         ),
       );
     }
@@ -195,7 +230,7 @@ export class CreateTransactionUseCase {
   private async createAndCharge(
     command: CreateTransactionCommand,
     cardBrand: CardBrand,
-  ): Promise<Result<Transaction, ServiceUnavailableError>> {
+  ): Promise<Result<Transaction, ConflictError | ServiceUnavailableError>> {
     const customer: CustomerData = {
       ...command.customer,
       email: command.customer.email.trim().toLowerCase(),
@@ -203,6 +238,7 @@ export class CreateTransactionUseCase {
 
     const pending = await fromDatabase(() =>
       this.transactions.createPending({
+        id: command.id,
         reference: this.generateReference(),
         productId: command.productId,
         quantity: command.quantity,
@@ -218,30 +254,42 @@ export class CreateTransactionUseCase {
       }),
     );
 
-    return pending.flatMapAsync((transaction) =>
-      this.charge(transaction, command.card, customer.email),
+    return pending.flatMapAsync<
+      Transaction,
+      ConflictError | ServiceUnavailableError
+    >(async ({ transaction, created }) =>
+      created
+        ? this.charge(transaction, command.card, customer.email)
+        : // A simultaneous request with the same id won the race and is charging.
+          this.replay(transaction, command),
     );
   }
 
-  /** From here on a gateway failure never becomes an HTTP error: the transaction ends as ERROR. */
+  /**
+   * From here on a gateway failure never becomes an HTTP error. The transaction ends as ERROR
+   * only when nothing was charged; with an unknown outcome it stays PENDING to be reconciled.
+   */
   private async charge(
     transaction: Transaction,
     card: PaymentCard,
     customerEmail: string,
   ): Promise<Result<Transaction, ServiceUnavailableError>> {
-    const charged = await fromGateway(() =>
-      this.gateway.tokenizeCard(card),
+    const charged = await fromGateway(
+      () => this.gateway.tokenizeCard(card),
+      GATEWAY_UNAVAILABLE,
     ).then((token) =>
       token.flatMapAsync((cardToken) =>
-        fromGateway(() =>
-          this.gateway.createTransaction({
-            reference: transaction.reference,
-            amountInCents: transaction.amounts.totalAmount * 100,
-            currency: transaction.currency,
-            customerEmail,
-            cardToken,
-            installments: transaction.installments,
-          }),
+        fromGateway(
+          () =>
+            this.gateway.createTransaction({
+              reference: transaction.reference,
+              amountInCents: transaction.amounts.totalAmount * 100,
+              currency: transaction.currency,
+              customerEmail,
+              cardToken,
+              installments: transaction.installments,
+            }),
+          GATEWAY_OUTCOME_UNKNOWN,
         ),
       ),
     );
@@ -249,13 +297,17 @@ export class CreateTransactionUseCase {
     return charged.match({
       ok: (gatewayResult) =>
         this.applyGatewayResult(transaction, gatewayResult),
-      fail: (error) =>
-        fromDatabase(() =>
+      fail: (error) => {
+        if (error.code === GATEWAY_OUTCOME_UNKNOWN) {
+          return Promise.resolve(Result.ok(transaction));
+        }
+        return fromDatabase(() =>
           this.transactions.finalize(transaction.id, {
             status: 'ERROR',
             statusMessage: error.code,
           }),
-        ),
+        );
+      },
     });
   }
 

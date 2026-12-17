@@ -25,10 +25,20 @@ export interface PaymentGatewayPort {
   tokenizeCard(
     card: PaymentCard,
   ): Promise<Result<string, ValidationError | ServiceUnavailableError>>;
+  /**
+   * Fails with GATEWAY_OUTCOME_UNKNOWN when the charge may have been made.
+   * Any other failure means that nothing was charged.
+   */
   createTransaction(
     input: CreateGatewayTransactionInput,
-  ): Promise<Result<GatewayTransactionResult, ServiceUnavailableError>>;
+  ): Promise<
+    Result<GatewayTransactionResult, ValidationError | ServiceUnavailableError>
+  >;
   getTransaction(
     gatewayTransactionId: string,
   ): Promise<Result<GatewayTransactionResult, ServiceUnavailableError>>;
+  /** null = the gateway has no transaction with that reference. */
+  findTransactionByReference(
+    reference: string,
+  ): Promise<Result<GatewayTransactionResult | null, ServiceUnavailableError>>;
 }
