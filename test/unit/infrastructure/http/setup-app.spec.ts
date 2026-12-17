@@ -59,6 +59,14 @@ describe('setupApp', () => {
     expect(response.headers['x-powered-by']).toBeUndefined();
   });
 
+  it('sends a CSP without upgrade-insecure-requests so Swagger loads over HTTP', async () => {
+    const response = await request(app.getHttpServer()).get('/api/docs');
+    const csp = response.headers['content-security-policy'];
+
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).not.toContain('upgrade-insecure-requests');
+  });
+
   it('allows CORS requests from any origin without credentials', async () => {
     const responses = await Promise.all(
       ['http://allowed.test', 'http://other.test'].map((origin) =>

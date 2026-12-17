@@ -8,7 +8,15 @@ export const SWAGGER_PATH = 'api/docs';
 
 export const setupApp = <T extends INestApplication>(app: T): T => {
   app.setGlobalPrefix(API_PREFIX);
-  app.use(helmet());
+  // No upgrade-insecure-requests: over plain HTTP it makes browsers request
+  // Swagger UI assets via HTTPS, which fails and leaves /api/docs blank.
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: { upgradeInsecureRequests: null },
+      },
+    }),
+  );
   app.enableCors({ origin: '*' });
   app.useGlobalPipes(
     new ValidationPipe({
