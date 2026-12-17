@@ -1,0 +1,6 @@
+# Reverse proxy HTTPS for production (docker-compose.prod.yml).
+# Caddy obtains and renews the Let's Encrypt certificate for API_DOMAIN automatically.
+{$API_DOMAIN} {
+	encode gzip
+	reverse_proxy api:3000
+}
